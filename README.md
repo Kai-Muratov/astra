@@ -1,6 +1,6 @@
 # Astra
 
-Лёгкий каркас 3D-движка на **C++17 / DirectX 11 / Win32** для старых GPU с Feature Level 11_0. Проект собирается через CMake для Visual Studio и MinGW-w64. Демо работает без внешних моделей: процедурные куб и плоскость, PBR-текстуры, тени, point lights, Lua и miniaudio уже включены.
+Лёгкий каркас 3D-движка на **C++17 / DirectX 11 / Win32** для старых GPU с Feature Level 11_0. Проект собирается через CMake для Visual Studio 2022/2026 и MinGW-w64. Демо работает без внешних моделей: процедурные куб и плоскость, PBR-текстуры, тени, point lights, Lua и miniaudio уже включены.
 
 ## Возможности
 
@@ -39,17 +39,39 @@ tests/         Math/frustum, animation и input tests
 third_party/   cgltf.h, stb_image.h, miniaudio.h и их лицензии
 ```
 
-## Сборка — Visual Studio 2022
+## Сборка — Visual Studio 2026 18.6.0
 
-Требуются **Desktop development with C++**, Windows 10/11 SDK и CMake 3.20+. Первый configure скачивает только исходники Lua 5.4.7 через `FetchContent`; остальные зависимости уже лежат в `third_party`.
+Требуются **Desktop development with C++**, Windows 10/11 SDK и **CMake 4.2+**. В VS 18.6 platform toolset — `v145`, а компилятор по умолчанию — MSVC Build Tools 14.51 (`cl` 19.51). Проект по-прежнему собирается именно как **C++17**, без перехода на C++23.
+
+Готовый preset задаёт генератор `Visual Studio 18 2026`, архитектуру `x64`, toolset `v145,host=x64` и включает portable-тесты:
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release
-.\build\Release\astra.exe
+cmake --preset vs2026-x64
+cmake --build --preset vs2026-release
+ctest --preset vs2026-release
+.\build\vs2026-x64\Release\astra.exe
 ```
 
-CMake копирует `assets/` и `scripts/` рядом с executable. HLSL компилируется при запуске через `D3DCompileFromFile` (`vs_5_0`/`ps_5_0`), поэтому отдельный `fxc` для сборки не нужен. Нужен системный `d3dcompiler_47.dll` (обычно уже есть в поддерживаемой Windows).
+Этот preset соответствует прямому configure:
+
+```powershell
+cmake -S . -B build-vs2026 -G "Visual Studio 18 2026" -A x64 -T "v145,host=x64" -DASTRA_BUILD_TESTS=ON
+cmake --build build-vs2026 --config Release
+```
+
+Если установлено несколько экземпляров VS 2026, добавьте к configure `-DCMAKE_GENERATOR_INSTANCE="C:\путь\к\Visual Studio"`. При смене генератора используйте новый build-каталог: каталог от VS 2022, MinGW или Ninja переиспользовать нельзя. Версию MSVC 14.51 дополнительно через `-T version=...` фиксировать не нужно — на VS 18.6 она выбрана по умолчанию.
+
+## Сборка — Visual Studio 2022
+
+Требуются **Desktop development with C++**, Windows 10/11 SDK и CMake 3.20+.
+
+```powershell
+cmake -S . -B build-vs2022 -G "Visual Studio 17 2022" -A x64
+cmake --build build-vs2022 --config Release
+.\build-vs2022\Release\astra.exe
+```
+
+Для обеих версий Visual Studio первый configure скачивает только исходники Lua 5.4.7 через `FetchContent`; остальные зависимости уже лежат в `third_party`. CMake копирует `assets/` и `scripts/` рядом с executable. HLSL компилируется при запуске через `D3DCompileFromFile` (`vs_5_0`/`ps_5_0`), поэтому отдельный `fxc` для сборки не нужен. Нужен системный `d3dcompiler_47.dll` (обычно уже есть в поддерживаемой Windows). На другом ПК при отсутствии runtime DLL установите актуальный **x64 Microsoft Visual C++ Redistributable**.
 
 ## Сборка — MinGW-w64 / Ninja
 
@@ -161,7 +183,7 @@ Press latches переживают render frames без fixed step, поэтом
 - `demo.lua` прошёл syntax check и mock API test: WASD, rotation, animation request и один звук по Space.
 - PNG signatures/dimensions и WAV format/sample ranges проверены скриптом.
 
-Это не заменяет запуск на Windows/MSVC и не является измерением FPS на физической GT 630. Runtime-компиляцию именно через Microsoft `D3DCompileFromFile`, визуальный результат и производительность нужно проверить на целевой машине.
+Preset `vs2026-x64` успешно разбирается CMake 4.5.1, но фактическая генерация и компиляция VS 2026 18.6/MSVC 14.51 в Linux sandbox не запускались: cross-сборка выше использует MinGW, а не MSVC. Это также не заменяет запуск на Windows и не является измерением FPS на физической GT 630. Runtime-компиляцию именно через Microsoft `D3DCompileFromFile`, визуальный результат и производительность нужно проверить на целевой машине.
 
 Portable tests на любой host:
 
@@ -169,12 +191,4 @@ Portable tests на любой host:
 cmake -S . -B build-tests -DASTRA_BUILD_TESTS=ON
 cmake --build build-tests
 ctest --test-dir build-tests --output-on-failure
-```
-
-### Кратко
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release -j2
-# Запустить astra.exe из каталога, куда CMake скопировал assets/ и scripts/.
 ```

@@ -1,5 +1,9 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.20...4.2)
 project(Astra VERSION 0.1.0 LANGUAGES C CXX)
+
+# Visual Studio 2026 uses the "Visual Studio 18 2026" generator, added in
+# CMake 4.2. Older CMake versions remain supported for VS 2022 and MinGW.
+# See CMakePresets.json for the VS 2026 x64/v145 configuration.
 
 option(ASTRA_BUILD_TESTS "Build portable engine tests" OFF)
 
@@ -85,6 +89,7 @@ set(ASTRA_SOURCES
 )
 
 add_executable(astra ${ASTRA_SOURCES})
+target_compile_features(astra PRIVATE cxx_std_17)
 target_include_directories(astra PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
@@ -105,12 +110,14 @@ endif()
 target_link_libraries(astra PRIVATE lua d3d11 dxgi ${ASTRA_D3DCOMPILER_LIB} dxguid winmm)
 
 if(MSVC)
-    target_compile_options(astra PRIVATE /W4 /permissive- /EHsc /MP)
+    # Keep C++17 and source encoding explicit with both v143 and v145 (VS 2026).
+    target_compile_options(astra PRIVATE /W4 /permissive- /EHsc /MP /Zc:__cplusplus /utf-8)
 else()
     target_compile_options(astra PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src" PREFIX "src" FILES ${ASTRA_SOURCES})
+set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY VS_STARTUP_PROJECT astra)
 set_target_properties(astra PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:astra>")
 
 add_custom_command(TARGET astra POST_BUILD
