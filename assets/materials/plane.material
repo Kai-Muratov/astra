@@ -1,0 +1,15 @@
+name=Studio grid
+baseColor=1.0 1.0 1.0 1.0
+metallic=0.10
+roughness=0.90
+normalStrength=0.35
+occlusionStrength=1.0
+emission=0.0 0.0 0.0
+emissiveIntensity=0.0
+uvScale=6.0 6.0
+uvOffset=0.0 0.0
+alphaMode=opaque
+doubleSided=false
+albedoTexture=../textures/plane_albedo.png
+normalTexture=../textures/plane_normal.png
+ormTexture=../textures/plane_orm.png
