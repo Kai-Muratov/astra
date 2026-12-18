@@ -73,17 +73,35 @@ cmake --build build-vs2022 --config Release
 
 Для обеих версий Visual Studio первый configure скачивает только исходники Lua 5.4.7 через `FetchContent`; остальные зависимости уже лежат в `third_party`. CMake копирует `assets/` и `scripts/` рядом с executable. HLSL компилируется при запуске через `D3DCompileFromFile` (`vs_5_0`/`ps_5_0`), поэтому отдельный `fxc` для сборки не нужен. Нужен системный `d3dcompiler_47.dll` (обычно уже есть в поддерживаемой Windows). На другом ПК при отсутствии runtime DLL установите актуальный **x64 Microsoft Visual C++ Redistributable**.
 
-## Сборка — MinGW-w64 / Ninja
+## Сборка — MinGW-w64 / Ninja (MSYS2 UCRT64)
 
-Используйте MinGW-w64 с DirectX headers/import libraries и установленный Ninja:
+Нужен именно **MinGW-w64** с DirectX headers и matching import libraries. В standalone/legacy `C:\MinGW` файлов `d3d11.h`, `d3dcompiler.h` или библиотек `libd3d11.a`/`libd3dcompiler_47.a` может не быть — это причина ошибки `fatal error: d3d11.h: No such file or directory`. Не подключайте к GCC заголовки и `.lib` из MSVC Windows SDK: используйте родные MinGW-w64 файлы.
+
+Установите [MSYS2](https://www.msys2.org/), откройте терминал **MSYS2 UCRT64** (не `MSYS` и не `C:\MinGW`) и выполните:
 
 ```bash
-cmake -S . -B build-mingw -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-mingw -j2
-./build-mingw/astra.exe
+pacman -S --needed git mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-headers mingw-w64-ucrt-x86_64-crt mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
 ```
 
-Для MinGW CMake линкует `d3dcompiler_47`, `d3d11`, `dxgi`, `dxguid` и `winmm`. Если `d3dcompiler_47.dll` отсутствует в системе, положите его рядом с `astra.exe`. Include используется как `<windows.h>` в нижнем регистре, чтобы Linux-hosted cross-compilation также работал.
+Пакет `mingw-w64-ucrt-x86_64-headers` содержит `d3d11.h`, `d3dcompiler.h` и `dxgi.h`; `mingw-w64-ucrt-x86_64-crt` содержит необходимые import libraries. Проверить установку можно так:
+
+```bash
+ls /ucrt64/include/d3d11.h /ucrt64/include/d3dcompiler.h /ucrt64/include/dxgi.h
+ls /ucrt64/lib/libd3d11.a /ucrt64/lib/libd3dcompiler_47.a
+```
+
+Из корня проекта в **том же UCRT64-терминале** соберите проект в новом каталоге. Явные пути к компиляторам исключают случайный выбор старого `C:\MinGW\bin\c++.exe` из `PATH`:
+
+```bash
+cmake -S . -B build-ucrt64 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=/ucrt64/bin/gcc.exe \
+  -DCMAKE_CXX_COMPILER=/ucrt64/bin/g++.exe
+cmake --build build-ucrt64 -j2
+./build-ucrt64/astra.exe
+```
+
+Старый `build-mingw` содержит закэшированный прежний компилятор; не переиспользуйте его после смены toolchain. CMake теперь до компиляции проверяет наличие DirectX headers и возможность link с `d3d11`, `dxgi`, `d3dcompiler_47`, `dxguid`, `winmm`, поэтому неполный toolchain останавливается с понятным сообщением на configure. Если `d3dcompiler_47.dll` отсутствует в системе, положите его рядом с `astra.exe`. Include используется как `<windows.h>` в нижнем регистре, чтобы Linux-hosted cross-compilation также работал.
 
 ## Запуск демо
 

@@ -43,6 +43,71 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(MSVC)
+    set(ASTRA_D3DCOMPILER_LIB d3dcompiler)
+else()
+    set(ASTRA_D3DCOMPILER_LIB d3dcompiler_47)
+endif()
+set(ASTRA_DIRECTX_LIBRARIES d3d11 dxgi ${ASTRA_D3DCOMPILER_LIB} dxguid winmm)
+string(REPLACE ";" " " ASTRA_DIRECTX_LIBRARIES_DISPLAY "${ASTRA_DIRECTX_LIBRARIES}")
+
+# Fail at configure time, rather than much later in main.cpp, when a MinGW
+# installation lacks DirectX headers or matching import libraries. Do not cache
+# these results: installing the missing packages and rerunning CMake must work.
+include(CheckCXXSourceCompiles)
+set(ASTRA_SAVED_REQUIRED_LIBRARIES "${CMAKE_REQUIRED_LIBRARIES}")
+set(ASTRA_SAVED_TRY_COMPILE_TARGET_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+set(CMAKE_REQUIRED_LIBRARIES "")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+unset(ASTRA_DIRECTX11_HEADERS_OK)
+unset(ASTRA_DIRECTX11_HEADERS_OK CACHE)
+check_cxx_source_compiles([=[
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dxgi.h>
+int main() { return 0; }
+]=] ASTRA_DIRECTX11_HEADERS_OK)
+if(NOT ASTRA_DIRECTX11_HEADERS_OK)
+    message(FATAL_ERROR
+        "Astra requires compatible DirectX 11 headers, but the selected compiler "
+        "${CMAKE_CXX_COMPILER} could not use them.\n"
+        [=[For native Windows, open the MSYS2 UCRT64 terminal (not MSYS), do not use a legacy C:\MinGW toolchain, and run:
+  pacman -S --needed git mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-headers mingw-w64-ucrt-x86_64-crt mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+Then rerun CMake with /ucrt64/bin/gcc.exe and /ucrt64/bin/g++.exe in a fresh build directory. See README.md and the configure log above. Do not mix GCC with MSVC Windows SDK headers.]=])
+endif()
+
+unset(ASTRA_DIRECTX11_LIBRARIES_OK)
+unset(ASTRA_DIRECTX11_LIBRARIES_OK CACHE)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+set(CMAKE_REQUIRED_LIBRARIES ${ASTRA_DIRECTX_LIBRARIES})
+check_cxx_source_compiles([=[
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dxgi.h>
+using CreateDeviceFunction = decltype(&D3D11CreateDeviceAndSwapChain);
+using CompileShaderFunction = decltype(&D3DCompileFromFile);
+CreateDeviceFunction volatile createDevice = &D3D11CreateDeviceAndSwapChain;
+CompileShaderFunction volatile compileShader = &D3DCompileFromFile;
+const GUID* volatile deviceGuid = &IID_IDXGIDevice1;
+int main() {
+    return createDevice && compileShader && deviceGuid ? 0 : 1;
+}
+]=] ASTRA_DIRECTX11_LIBRARIES_OK)
+set(CMAKE_REQUIRED_LIBRARIES "${ASTRA_SAVED_REQUIRED_LIBRARIES}")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE "${ASTRA_SAVED_TRY_COMPILE_TARGET_TYPE}")
+unset(ASTRA_SAVED_REQUIRED_LIBRARIES)
+unset(ASTRA_SAVED_TRY_COMPILE_TARGET_TYPE)
+if(NOT ASTRA_DIRECTX11_LIBRARIES_OK)
+    message(FATAL_ERROR
+        "Astra found the DirectX 11 headers but could not link the required import libraries: "
+        "${ASTRA_DIRECTX_LIBRARIES_DISPLAY}.\n"
+        [=[Install the matching MinGW-w64 CRT package and use one consistent toolchain/architecture:
+  pacman -S --needed mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-headers mingw-w64-ucrt-x86_64-crt
+Rerun CMake from MSYS2 UCRT64 in a fresh build directory. See README.md and the configure log above.]=])
+endif()
+
 include(FetchContent)
 FetchContent_Declare(lua
     GIT_REPOSITORY https://github.com/lua/lua.git
@@ -102,12 +167,7 @@ target_compile_definitions(astra PRIVATE
     _CRT_SECURE_NO_WARNINGS
     ASTRA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
-if(MSVC)
-    set(ASTRA_D3DCOMPILER_LIB d3dcompiler)
-else()
-    set(ASTRA_D3DCOMPILER_LIB d3dcompiler_47)
-endif()
-target_link_libraries(astra PRIVATE lua d3d11 dxgi ${ASTRA_D3DCOMPILER_LIB} dxguid winmm)
+target_link_libraries(astra PRIVATE lua ${ASTRA_DIRECTX_LIBRARIES})
 
 if(MSVC)
     # Keep C++17 and source encoding explicit with both v143 and v145 (VS 2026).
