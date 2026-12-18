@@ -26,6 +26,7 @@ public:
 
     void RegisterObject(const std::string& name, const std::weak_ptr<SceneObject>& object);
     void SetInput(Input* input) { m_input = input; }
+    void SetInputEnabled(bool keyboardEnabled, bool mouseEnabled);
     void SetAudio(AudioSystem* audio) { m_audio = audio; }
 
 private:
@@ -48,6 +49,8 @@ private:
     Input* m_input = nullptr;
     AudioSystem* m_audio = nullptr;
     std::unordered_map<std::string, std::weak_ptr<SceneObject>> m_objects;
+    bool m_keyboardInputEnabled = true;
+    bool m_mouseInputEnabled = true;
     bool m_failed = false;
 };
 

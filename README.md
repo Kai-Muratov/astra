@@ -18,12 +18,16 @@
 - PNG/JPG с генерацией mipmaps; DDS BC1/BC3/BC5 (также BC2/BC4/BC6H/BC7 для DX10 DDS) с готовой mip chain.
 - miniaudio: streaming music, decoded sound effects, 3D listener/position/attenuation.
 - Lua 5.4 через чистый C API: объектные трансформации, анимация, звук, клавиатура и мышь.
+- Тёмный Unity-like editor на **Dear ImGui 1.92.9b docking**: Toolbar, Hierarchy, центральные Scene/Game tabs и Inspector в одном OS-окне.
+- Scene render в offscreen texture/SRV; Play/Stop приостанавливает Lua, animation и effects, но не rendering/UI. Inspector редактирует transforms, materials, lights, cameras и audio.
+- Post-build PE import scanner deploying non-system MinGW runtime DLLs рядом с `astra.exe`, включая transitive dependencies.
 
 ## Структура
 
 ```text
 src/
   core/        Math, Timer, Input, Window, Log, FileSystem
+  editor/      ImGui docking layout, viewport, selection and Inspector
   graphics/    Device, Mesh, Texture, Shader, ResourceManager, Renderer
   scene/       Camera, Frustum, Material, Model/glTF, Animation, Scene
   audio/       miniaudio wrapper
@@ -36,7 +40,8 @@ assets/
   audio/       Локальные демо-WAV
 scripts/       demo.lua
 tests/         Math/frustum, animation и input tests
-third_party/   cgltf.h, stb_image.h, miniaudio.h и их лицензии
+cmake/         PE import inventory and runtime-DLL deployment
+third_party/   cgltf, stb_image, miniaudio, Dear ImGui и их лицензии
 ```
 
 ## Сборка — Visual Studio 2026 18.6.0
@@ -101,7 +106,15 @@ cmake --build build-ucrt64 -j2
 ./build-ucrt64/astra.exe
 ```
 
-Старый `build-mingw` содержит закэшированный прежний компилятор; не переиспользуйте его после смены toolchain. CMake теперь до компиляции проверяет наличие DirectX headers и возможность link с `d3d11`, `dxgi`, `d3dcompiler_47`, `dxguid`, `winmm`, поэтому неполный toolchain останавливается с понятным сообщением на configure. Если `d3dcompiler_47.dll` отсутствует в системе, положите его рядом с `astra.exe`. Include используется как `<windows.h>` в нижнем регистре, чтобы Linux-hosted cross-compilation также работал.
+Старый `build-mingw` содержит закэшированный прежний компилятор; не переиспользуйте его после смены toolchain. CMake до компиляции проверяет наличие DirectX headers и возможность link с `d3d11`, `dxgi`, `d3dcompiler_47`, `dxguid`, `winmm`, поэтому неполный toolchain останавливается с понятным сообщением на configure. Include используется как `<windows.h>` в нижнем регистре, чтобы Linux-hosted cross-compilation также работал.
+
+### Прямой запуск без UCRT64-терминала
+
+После link CMake запускает `cmake/DeployRuntimeDependencies.cmake`. Скрипт вызывает `objdump -p` (или `llvm-objdump`) для `astra.exe`, перечисляет **все** PE imports, не копирует Windows/API-set system libraries и ищет остальные DLL в каталогах выбранных C/C++ compilers и `CMAKE_*_IMPLICIT_LINK_DIRECTORIES`. Найденные runtime DLL копируются рядом с exe; затем их собственные imports сканируются рекурсивно. Поэтому `libstdc++-6.dll`, `libgcc_s_seh-1.dll`, `libwinpthread-1.dll` и другие discovered dependencies не задаются захардкоженным списком из двух файлов.
+
+Результат пишется в `runtime-dependencies.txt` рядом с `astra.exe`. Если required DLL не найдена, build выводит явный warning и помечает report как `INCOMPLETE`; такой exe нельзя считать проверенным для standalone-запуска. Для нестандартного toolchain дополнительные каталоги задаются при configure через `-DASTRA_RUNTIME_SEARCH_PATHS="C:/path/to/runtime;C:/another"` (CMake list). Отключить сканер можно `-DASTRA_DEPLOY_RUNTIME_DLLS=OFF`, но тогда deployment остаётся на пользователе.
+
+Запускайте **`build-ucrt64/astra.exe` из его output directory** (или скопируйте весь output directory целиком): рядом должны находиться `assets/`, `scripts/`, `runtime-dependencies.txt` и все deployed DLL. Двойной клик по exe не должен требовать добавления `/ucrt64/bin` в `PATH`. Это deployment mechanism, а не утверждение о статической линковке; фактический standalone-запуск ещё нужно проверить на вашей Windows-машине. Для MSVC используется соответствующий Microsoft Visual C++ Redistributable, а не MinGW DLL copier.
 
 ## Запуск демо
 
@@ -114,7 +127,19 @@ astra.exe [--model model.glb] [--shadow 1024] [--warp] [--no-audio]
 - `--warp` — software adapter для проверки без аппаратного GPU.
 - `--no-audio` — не инициализировать audio device.
 
-Управление: **WASD** — перемещение, **left mouse drag** — дополнительное вращение, **Space** — позиционированный звук. Автоматическое вращение и вызов `play_anim` находятся в `scripts/demo.lua`. Если audio device недоступен, демо продолжает работать без звука.
+После запуска simulation находится на pause. Нажмите **Play**, затем кликните внутри Scene/Game: **WASD** — перемещение, **left mouse drag** — дополнительное вращение, **Space** — позиционированный звук. Автоматическое вращение и вызов `play_anim` находятся в `scripts/demo.lua` и выполняются только во время Play. Если audio device недоступен, editor продолжает работать без звука.
+
+## Editor и управление
+
+При старте открывается одно тёмное OS-окно с docking-панелями: **Toolbar** сверху, **Hierarchy** слева, **Scene / Game** в центре и **Inspector** справа. Панели можно перетаскивать внутри этого окна; Scene и Game — tabs одной viewport-панели, поэтому обе используют один offscreen SRV без конфликта. Layout создаётся автоматически при первом кадре; `imgui.ini` не пишется.
+
+- **Play** первый раз вызывает Lua `on_start()`, затем запускает fixed simulation steps. **Stop** — pause с сохранением scene/Lua state; повторный Play продолжает, а не reset-ит демо. Rendering, editor camera и ImGui продолжают работать.
+- Кликните внутри **Scene** или **Game**, чтобы передать WASD/мышь Lua. Клики и ввод в Hierarchy/Inspector не должны управлять демо. `Space` вызывает positional `space.wav` только во время Play.
+- В **Scene**: right mouse drag — orbit editor camera, middle mouse drag — pan, wheel — zoom. В **Game** используется отдельная gameplay camera. Grid и selection marker — editor overlays; они не являются дополнительным depth-tested render pass.
+- **Hierarchy** выбирает objects, Sun, point lights, editor/game cameras и Audio. **Inspector** редактирует position, Euler rotation XYZ (degrees), scale, tint, visibility/shadows, animation clips, PBR material factors и информацию о textures, light parameters, camera clipping/FOV и music/effects.
+- Ambient hum/music **не включается автоматически**. В Inspector → Audio есть явные Play/Restart music, Stop music, volume и positional test sound. Stop simulation приостанавливает effects на текущем PCM cursor; intentional music управляется отдельно.
+
+Dear ImGui зафиксирован в `third_party/imgui` как stable tag `v1.92.9b-docking`, commit `b48d1afbe8ee8b238e2961dc363a949dd7304e23` (MIT). Используются Win32/D3D11 backends; platform multi-viewports и gamepad отключены. Подробности — в `third_party/imgui/README.md`.
 
 ## Rendering и память
 
@@ -123,14 +148,15 @@ astra.exe [--model model.glb] [--shadow 1024] [--warp] [--no-audio]
 1. Directional shadow pass.
 2. Opaque Forward pass в `R16G16B16A16_FLOAT`, затем transparent back-to-front с depth-read.
 3. Quarter-resolution bright pass + 13-tap bloom.
-4. Composite: bloom + ACES + color grade + gamma в backbuffer.
+4. Composite: bloom + ACES + color grade + gamma в offscreen `R8G8B8A8_UNORM` texture.
+5. ImGui displays that SRV in Scene/Game and renders the editor/UI into the window backbuffer; only then `Present` occurs. Viewport target resize is deferred until after UI submission to protect the SRV lifetime.
 
 Ориентировочная память только render targets (без swap chain и мешей):
 
-| Разрешение | HDR color | Depth | Bloom 1/4 | Shadow 1024² R32 | Итого |
-|---|---:|---:|---:|---:|---:|
-| 1280×720 | 7.03 MiB | 3.52 MiB | 0.44 MiB | 4 MiB | **≈15 MiB** |
-| 1920×1080 | 15.82 MiB | 7.91 MiB | 0.99 MiB | 4 MiB | **≈29 MiB** |
+| Разрешение | HDR color | Depth | LDR output | Bloom 1/4 | Shadow 1024² R32 | Итого |
+|---|---:|---:|---:|---:|---:|---:|
+| 1280×720 | 7.03 MiB | 3.52 MiB | 3.52 MiB | 0.44 MiB | 4 MiB | **≈18.5 MiB** |
+| 1920×1080 | 15.82 MiB | 7.91 MiB | 7.91 MiB | 0.99 MiB | 4 MiB | **≈36.6 MiB** |
 
 Shadow 2048² добавляет ещё 12 MiB. Демо-текстуры и меши занимают единицы MiB. Для cached textures/meshes задан soft budget **512 MiB**; current/peak значения учитываются через RAII, превышение логируется. Это не гарантирует лимит для произвольной пользовательской сцены — размер ассетов нужно контролировать.
 
@@ -168,7 +194,7 @@ emissiveTexture=../textures/emissive.png # sRGB
 
 | Функция | Назначение |
 |---|---|
-| `on_start()` | Вызывается один раз после загрузки chunk |
+| `on_start()` | Вызывается один раз при первом Play после загрузки chunk |
 | `on_update(dt)` | Вызывается на каждом fixed logic step |
 | `set_position(name, x, y, z)` | Позиция объекта |
 | `get_position(name)` | Возвращает `x, y, z` или `nil` |
@@ -180,7 +206,7 @@ emissiveTexture=../textures/emissive.png # sRGB
 | `is_mouse_down(button)` | 0 = left, 1 = right, 2 = middle |
 | `get_mouse_delta()` | Возвращает `dx, dy` с прошлого logic step |
 
-Press latches переживают render frames без fixed step, поэтому Space не теряется при высоком FPS. Lua open libraries ограничены base/math/string/table; OS и filesystem libraries не подключаются.
+Press latches переживают render frames без fixed step, поэтому Space не теряется при высоком FPS. Во время Play keyboard/mouse bindings читают input только когда viewport имеет input ownership; активный текстовый/widget capture в Inspector блокирует gameplay input. На pause latched presses очищаются. Lua open libraries ограничены base/math/string/table; OS и filesystem libraries не подключаются.
 
 ## Ограничения базового каркаса
 
@@ -196,12 +222,14 @@ Press latches переживают render frames без fixed step, поэтом
 В текущем Linux sandbox выполнено:
 
 - Полная cross-сборка и линковка `astra.exe` для **x86_64-windows-gnu** через Zig/Clang 19, включая Lua и deployment assets.
-- `ctest`: **3/3** portable test executables — math/frustum, animation sampling, input latches; повторный прогон с ASan/UBSan также прошёл.
+- `ctest`: **3/3** portable test executables — math/frustum (включая Euler/gimbal lock), animation sampling и input latches/capture boundaries; повторный прогон с ASan/UBSan также прошёл.
 - Все **7 HLSL entry points** прошли glslang HLSL→SPIR-V validation.
 - `demo.lua` прошёл syntax check и mock API test: WASD, rotation, animation request и один звук по Space.
+- ImGui DockBuilder smoke test на pinned sources прошёл несколько кадров под ASan; это проверка layout logic, не D3D backend.
+- PE scanner запущен на реальном cross-built `astra.exe`; recursive mock chain `astra.exe → libstdc++ → libgcc → winpthread` deployed успешно, а missing-DLL fault injection дал `INCOMPLETE` report.
 - PNG signatures/dimensions и WAV format/sample ranges проверены скриптом.
 
-Preset `vs2026-x64` успешно разбирается CMake 4.5.1, но фактическая генерация и компиляция VS 2026 18.6/MSVC 14.51 в Linux sandbox не запускались: cross-сборка выше использует MinGW, а не MSVC. Это также не заменяет запуск на Windows и не является измерением FPS на физической GT 630. Runtime-компиляцию именно через Microsoft `D3DCompileFromFile`, визуальный результат и производительность нужно проверить на целевой машине.
+Preset `vs2026-x64` успешно разбирается CMake 4.5.1, но фактическая генерация и компиляция VS 2026 18.6/MSVC 14.51 в Linux sandbox не запускались: cross-сборка выше использует **Zig/Clang с windows-gnu target**, а не MSVC и не native GNU MinGW. Native GNU MinGW compiler и Windows runtime в sandbox отсутствуют. Это не заменяет запуск на Windows, не доказывает standalone DLL loading и не является измерением FPS на физической GT 630. Runtime-компиляцию именно через Microsoft `D3DCompileFromFile`, визуальный результат editor, direct launch вне MSYS2 и производительность нужно проверить на целевой машине.
 
 Portable tests на любой host:
 

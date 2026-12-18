@@ -13,6 +13,7 @@ constexpr float kEpsilon = 1.0e-6f;
 inline float Saturate(float value) { return std::max(0.0f, std::min(1.0f, value)); }
 inline float Lerp(float a, float b, float t) { return a + (b - a) * t; }
 inline float Radians(float degrees) { return degrees * (kPi / 180.0f); }
+inline float Degrees(float radians) { return radians * (180.0f / kPi); }
 
 struct Vec2 {
     float x = 0.0f;
@@ -121,6 +122,15 @@ inline Quat FromAxisAngle(const Vec3& axis, float radians) {
     const float sine = std::sin(halfAngle);
     return Normalize({normalized.x * sine, normalized.y * sine, normalized.z * sine, std::cos(halfAngle)});
 }
+// Editor-friendly Euler angles in degrees: X = pitch, Y = yaw, Z = roll.
+// The rotation order is Rz * Ry * Rx, matching TransformTRS column vectors.
+inline Quat FromEulerDegrees(const Vec3& degrees) {
+    const Quat pitch = FromAxisAngle({1.0f, 0.0f, 0.0f}, Radians(degrees.x));
+    const Quat yaw = FromAxisAngle({0.0f, 1.0f, 0.0f}, Radians(degrees.y));
+    const Quat roll = FromAxisAngle({0.0f, 0.0f, 1.0f}, Radians(degrees.z));
+    return Normalize(roll * yaw * pitch);
+}
+
 inline Quat Slerp(Quat a, Quat b, float t) {
     float cosine = Dot(a, b);
     if (cosine < 0.0f) {
@@ -241,6 +251,23 @@ inline Mat4 RotationQuaternion(const Quat& quaternion) {
     result.At(2, 1) = 2.0f * (yz + wx);
     result.At(2, 2) = 1.0f - 2.0f * (xx + yy);
     return result;
+}
+
+inline Vec3 ToEulerDegrees(const Quat& rotation) {
+    const Mat4 matrix = RotationQuaternion(rotation);
+    const float sineYaw = std::max(-1.0f, std::min(1.0f, -matrix.At(2, 0)));
+    const float yaw = std::asin(sineYaw);
+    float pitch = 0.0f;
+    float roll = 0.0f;
+    if (std::fabs(sineYaw) > 1.0f - 1.0e-5f) {
+        // At gimbal lock pitch and roll are not unique. Choose roll = 0 and
+        // preserve the same rotation matrix rather than producing NaNs.
+        pitch = std::atan2(sineYaw * matrix.At(0, 1), matrix.At(1, 1));
+    } else {
+        pitch = std::atan2(matrix.At(2, 1), matrix.At(2, 2));
+        roll = std::atan2(matrix.At(1, 0), matrix.At(0, 0));
+    }
+    return {Degrees(pitch), Degrees(yaw), Degrees(roll)};
 }
 
 inline Mat4 TransformTRS(const Vec3& translation, const Quat& rotation, const Vec3& scale) {

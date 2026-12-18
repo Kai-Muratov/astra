@@ -14,6 +14,10 @@ public:
     void OnMouseButton(std::uint32_t button, bool down);
     void OnMouseWheel(int delta);
     void Reset();
+    // Capture-boundary variants preserve only presses latched in the current
+    // frame when enabling, so a fresh viewport click is not discarded.
+    void ResetKeyboard(bool preserveFreshPresses);
+    void ResetMouse(bool preserveFreshPresses);
 
     bool IsKeyDown(std::uint32_t virtualKey) const;
     bool WasKeyPressed(std::uint32_t virtualKey) const;

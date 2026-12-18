@@ -20,8 +20,10 @@ public:
     const Vec3& GetPosition() const { return m_position; }
     void SetScale(const Vec3& scale) { m_scale = scale; }
     void SetRotation(const Quat& rotation) { m_rotation = Normalize(rotation); }
+    const Quat& GetRotation() const { return m_rotation; }
     void Rotate(const Vec3& axis, float degrees);
     void SetTint(const Vec4& tint) { m_tint = tint; }
+    const Vec3& GetScale() const { return m_scale; }
 
     bool PlayAnimation(const std::string& name);
     bool HasAnimation(const std::string& name) const;

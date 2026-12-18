@@ -67,6 +67,21 @@ void ScriptEngine::Shutdown() {
     m_objects.clear();
 }
 
+void ScriptEngine::SetInputEnabled(bool keyboardEnabled, bool mouseEnabled) {
+    if (m_input && m_keyboardInputEnabled != keyboardEnabled) {
+        // Clear stale held keys on both edges, but retain a press latched in
+        // the current frame when entering the viewport.
+        m_input->ResetKeyboard(keyboardEnabled);
+    }
+    if (m_input && m_mouseInputEnabled != mouseEnabled) {
+        // Viewport mouse ownership already rejects buttons dragged from UI;
+        // preserve a fresh Scene click so the first drag is not swallowed.
+        m_input->ResetMouse(mouseEnabled);
+    }
+    m_keyboardInputEnabled = keyboardEnabled;
+    m_mouseInputEnabled = mouseEnabled;
+}
+
 void ScriptEngine::RegisterFunctions() {
     struct Binding { const char* Name; lua_CFunction Function; };
     const Binding bindings[] = {
@@ -204,27 +219,27 @@ int ScriptEngine::LuaPlaySound(lua_State* state) {
 int ScriptEngine::LuaIsKeyDown(lua_State* state) {
     ScriptEngine* self = Self(state);
     const auto key = static_cast<std::uint32_t>(luaL_checkinteger(state, 1));
-    lua_pushboolean(state, self->m_input && self->m_input->IsKeyDown(key) ? 1 : 0);
+    lua_pushboolean(state, self->m_keyboardInputEnabled && self->m_input && self->m_input->IsKeyDown(key) ? 1 : 0);
     return 1;
 }
 
 int ScriptEngine::LuaWasKeyPressed(lua_State* state) {
     ScriptEngine* self = Self(state);
     const auto key = static_cast<std::uint32_t>(luaL_checkinteger(state, 1));
-    lua_pushboolean(state, self->m_input && self->m_input->WasKeyPressed(key) ? 1 : 0);
+    lua_pushboolean(state, self->m_keyboardInputEnabled && self->m_input && self->m_input->WasKeyPressed(key) ? 1 : 0);
     return 1;
 }
 
 int ScriptEngine::LuaIsMouseDown(lua_State* state) {
     ScriptEngine* self = Self(state);
     const auto button = static_cast<std::uint32_t>(luaL_checkinteger(state, 1));
-    lua_pushboolean(state, self->m_input && self->m_input->IsMouseDown(button) ? 1 : 0);
+    lua_pushboolean(state, self->m_mouseInputEnabled && self->m_input && self->m_input->IsMouseDown(button) ? 1 : 0);
     return 1;
 }
 
 int ScriptEngine::LuaGetMouseDelta(lua_State* state) {
     ScriptEngine* self = Self(state);
-    const Vec2 delta = self->m_input ? self->m_input->MouseDelta() : Vec2{};
+    const Vec2 delta = self->m_mouseInputEnabled && self->m_input ? self->m_input->MouseDelta() : Vec2{};
     lua_pushnumber(state, delta.x);
     lua_pushnumber(state, delta.y);
     return 2;

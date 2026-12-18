@@ -15,6 +15,8 @@ struct AudioSystem::Impl {
         ma_sound Sound{};
         bool Initialized = false;
         bool Spatial = true;
+        bool ResumeAfterPause = false;
+        ma_uint64 PausedFrame = 0;
 
         ~SoundEntry() {
             if (Initialized) ma_sound_uninit(&Sound);
@@ -26,6 +28,8 @@ struct AudioSystem::Impl {
     std::unordered_map<std::string, std::unique_ptr<SoundEntry>> Sounds;
     ma_sound Music{};
     bool MusicInitialized = false;
+    float MusicVolume = 0.35f;
+    bool SimulationPaused = false;
 
     bool InitializeSound(ma_sound& sound, const std::filesystem::path& path, ma_uint32 flags) {
 #ifdef _WIN32
@@ -67,6 +71,7 @@ void AudioSystem::Shutdown() {
         }
     }
     m_impl->Sounds.clear();
+    m_impl->SimulationPaused = false;
     if (m_impl->MusicInitialized) {
         ma_sound_uninit(&m_impl->Music);
         m_impl->MusicInitialized = false;
@@ -103,6 +108,7 @@ bool AudioSystem::PlaySound(const std::string& name) {
     const auto found = m_impl->Sounds.find(name);
     if (found == m_impl->Sounds.end()) return false;
     Impl::SoundEntry& entry = *found->second;
+    entry.ResumeAfterPause = false;
     ma_sound_stop(&entry.Sound);
     ma_sound_seek_to_pcm_frame(&entry.Sound, 0);
     ma_sound_set_spatialization_enabled(&entry.Sound, MA_FALSE);
@@ -114,6 +120,7 @@ bool AudioSystem::PlaySound(const std::string& name, const Vec3& position) {
     const auto found = m_impl->Sounds.find(name);
     if (found == m_impl->Sounds.end()) return false;
     Impl::SoundEntry& entry = *found->second;
+    entry.ResumeAfterPause = false;
     ma_sound_stop(&entry.Sound);
     ma_sound_seek_to_pcm_frame(&entry.Sound, 0);
     ma_sound_set_spatialization_enabled(&entry.Sound, entry.Spatial ? MA_TRUE : MA_FALSE);
@@ -132,10 +139,53 @@ bool AudioSystem::PlayMusic(const std::filesystem::path& path, bool loop, float 
         return false;
     }
     m_impl->MusicInitialized = true;
+    m_impl->MusicVolume = Saturate(volume);
     ma_sound_set_looping(&m_impl->Music, loop ? MA_TRUE : MA_FALSE);
-    ma_sound_set_volume(&m_impl->Music, volume);
+    ma_sound_set_volume(&m_impl->Music, m_impl->MusicVolume);
     ma_sound_set_spatialization_enabled(&m_impl->Music, MA_FALSE);
     return ma_sound_start(&m_impl->Music) == MA_SUCCESS;
+}
+
+void AudioSystem::StopMusic() {
+    if (!m_impl || !m_impl->MusicInitialized) return;
+    ma_sound_stop(&m_impl->Music);
+    ma_sound_seek_to_pcm_frame(&m_impl->Music, 0);
+}
+
+bool AudioSystem::IsMusicPlaying() const {
+    return m_impl && m_impl->MusicInitialized && ma_sound_is_playing(&m_impl->Music) == MA_TRUE;
+}
+
+void AudioSystem::SetMusicVolume(float volume) {
+    if (!m_impl) return;
+    m_impl->MusicVolume = Saturate(volume);
+    if (m_impl->MusicInitialized) ma_sound_set_volume(&m_impl->Music, m_impl->MusicVolume);
+}
+
+float AudioSystem::MusicVolume() const {
+    return m_impl ? m_impl->MusicVolume : 0.0f;
+}
+
+void AudioSystem::SetSimulationPaused(bool paused) {
+    if (!IsInitialized() || m_impl->SimulationPaused == paused) return;
+    m_impl->SimulationPaused = paused;
+    for (auto& pair : m_impl->Sounds) {
+        Impl::SoundEntry& entry = *pair.second;
+        if (!entry.Initialized) continue;
+        if (paused) {
+            entry.ResumeAfterPause = ma_sound_is_playing(&entry.Sound) == MA_TRUE;
+            if (entry.ResumeAfterPause) {
+                ma_sound_get_cursor_in_pcm_frames(&entry.Sound, &entry.PausedFrame);
+                ma_sound_stop(&entry.Sound);
+            }
+        } else if (entry.ResumeAfterPause) {
+            ma_sound_seek_to_pcm_frame(&entry.Sound, entry.PausedFrame);
+            if (ma_sound_start(&entry.Sound) != MA_SUCCESS) {
+                Log::Warn("Could not resume a paused sound effect");
+            }
+            entry.ResumeAfterPause = false;
+        }
+    }
 }
 
 void AudioSystem::SetListener(const Vec3& position, const Vec3& forward, const Vec3& up) {

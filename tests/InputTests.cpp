@@ -40,6 +40,33 @@ int main() {
     expect(input.MouseDelta().x == 0 && input.MouseDelta().y == 0, "mouse delta clears logically");
     expect(!input.WasMousePressed(0) && input.IsMouseDown(0), "mouse state and latch are independent");
 
+    input.OnKey(65, true, false);
+    input.EndLogicalStep();
+    input.ResetKeyboard(true);
+    expect(!input.IsKeyDown(65) && !input.WasKeyPressed(65),
+        "enabling capture clears a stale held key");
+    input.OnKey(66, true, false);
+    input.ResetKeyboard(true);
+    expect(input.IsKeyDown(66) && input.WasKeyPressed(66),
+        "enabling capture preserves a fresh key press");
+    input.OnKey(67, true, false);
+    input.OnKey(67, false, false);
+    input.ResetKeyboard(true);
+    expect(!input.IsKeyDown(67) && input.WasKeyPressed(67),
+        "fresh press survives release without becoming held");
+    input.ResetKeyboard(false);
+    expect(!input.WasKeyPressed(66) && !input.WasKeyPressed(67),
+        "disabling capture clears key latches");
+
+    input.OnMouseButton(0, false);
+    input.OnMouseButton(0, true);
+    input.ResetMouse(true);
+    expect(input.IsMouseDown(0) && input.WasMousePressed(0),
+        "enabling capture preserves a fresh viewport click");
+    input.ResetMouse(false);
+    expect(!input.IsMouseDown(0) && !input.WasMousePressed(0),
+        "disabling capture clears mouse state");
+
     if (failures == 0) std::cout << "All input tests passed\n";
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -35,14 +35,42 @@ void Input::OnMouseWheel(int delta) {
     m_mouseWheel += delta;
 }
 
-void Input::Reset() {
+void Input::ResetKeyboard(bool preserveFreshPresses) {
+    const auto wasDown = m_keys;
+    const auto wasPressed = m_keyPressed;
     m_keys.fill(false);
     m_keyPressed.fill(false);
+    if (preserveFreshPresses) {
+        for (std::size_t index = 0; index < m_keys.size(); ++index) {
+            if (wasPressed[index]) {
+                m_keys[index] = wasDown[index];
+                m_keyPressed[index] = true;
+            }
+        }
+    }
+}
+
+void Input::ResetMouse(bool preserveFreshPresses) {
+    const auto wasDown = m_mouseButtons;
+    const auto wasPressed = m_mousePressed;
     m_mouseButtons.fill(false);
     m_mousePressed.fill(false);
     m_mouseDelta = {};
     m_mouseWheel = 0;
     m_hasMousePosition = false;
+    if (preserveFreshPresses) {
+        for (std::size_t index = 0; index < m_mouseButtons.size(); ++index) {
+            if (wasPressed[index]) {
+                m_mouseButtons[index] = wasDown[index];
+                m_mousePressed[index] = true;
+            }
+        }
+    }
+}
+
+void Input::Reset() {
+    ResetKeyboard(false);
+    ResetMouse(false);
 }
 
 bool Input::IsKeyDown(std::uint32_t virtualKey) const {

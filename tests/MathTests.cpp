@@ -84,6 +84,22 @@ int main() {
     const Vec3 rotated = RotationQuaternion(halfTurn).TransformVector({1.0f, 0.0f, 0.0f});
     Expect(Near(rotated, {-1.0f, 0.0f, 0.0f}), "quaternion rotation matrix agrees with axis angle");
 
+    const Vec3 euler{25.0f, -35.0f, 40.0f};
+    const Quat eulerQuaternion = FromEulerDegrees(euler);
+    Expect(Near(ToEulerDegrees(eulerQuaternion), euler), "Euler degrees round trip away from gimbal lock");
+    const Vec3 gimbalCases[] = {
+        {20.0f, 90.0f, 0.0f}, {20.0f, -90.0f, 0.0f},
+        {20.0f, 90.0f, 30.0f}, {-35.0f, -90.0f, 50.0f}
+    };
+    for (const Vec3& angles : gimbalCases) {
+        const Mat4 original = RotationQuaternion(FromEulerDegrees(angles));
+        const Mat4 roundTrip = RotationQuaternion(FromEulerDegrees(ToEulerDegrees(FromEulerDegrees(angles))));
+        for (std::size_t index = 0; index < 16; ++index) {
+            Expect(Near(original.m[index], roundTrip.m[index], 2.0e-4f),
+                "Euler gimbal-lock round trip preserves the rotation matrix");
+        }
+    }
+
     if (failures == 0) {
         std::cout << "All math/frustum tests passed\n";
     }

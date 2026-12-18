@@ -139,6 +139,7 @@ struct Renderer::Impl {
         ComPtr<ID3D11Texture2D>& texture, ComPtr<ID3D11RenderTargetView>& rtv,
         ComPtr<ID3D11ShaderResourceView>& srv);
     void CreateDepthTarget(std::uint32_t width, std::uint32_t height);
+    void CreateOutputTarget(std::uint32_t width, std::uint32_t height);
     Mat4 ComputeLightViewProjection(const Scene& scene) const;
     std::vector<RenderItem> BuildItems(const Scene& scene, const Camera& camera, float alpha) const;
     LightKey SelectLights(const Scene& scene, const Vec3& center, float radius) const;
@@ -171,6 +172,9 @@ struct Renderer::Impl {
     ComPtr<ID3D11Texture2D> m_bloomColor;
     ComPtr<ID3D11RenderTargetView> m_bloomRTV;
     ComPtr<ID3D11ShaderResourceView> m_bloomSRV;
+    ComPtr<ID3D11Texture2D> m_outputColor;
+    ComPtr<ID3D11RenderTargetView> m_outputRTV;
+    ComPtr<ID3D11ShaderResourceView> m_outputSRV;
     ComPtr<ID3D11Texture2D> m_shadowTexture;
     ComPtr<ID3D11DepthStencilView> m_shadowDSV;
     ComPtr<ID3D11ShaderResourceView> m_shadowSRV;
@@ -284,6 +288,24 @@ void Renderer::Impl::CreateDepthTarget(std::uint32_t width, std::uint32_t height
         "Create scene depth view");
 }
 
+void Renderer::Impl::CreateOutputTarget(std::uint32_t width, std::uint32_t height) {
+    D3D11_TEXTURE2D_DESC description{};
+    description.Width = width;
+    description.Height = height;
+    description.MipLevels = 1;
+    description.ArraySize = 1;
+    description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    description.SampleDesc.Count = 1;
+    description.Usage = D3D11_USAGE_DEFAULT;
+    description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ThrowIfFailed(m_graphics->Device()->CreateTexture2D(&description, nullptr, m_outputColor.Put()),
+        "Create editor output target");
+    ThrowIfFailed(m_graphics->Device()->CreateRenderTargetView(m_outputColor.Get(), nullptr, m_outputRTV.Put()),
+        "Create editor output render target view");
+    ThrowIfFailed(m_graphics->Device()->CreateShaderResourceView(m_outputColor.Get(), nullptr, m_outputSRV.Put()),
+        "Create editor output shader resource view");
+}
+
 void Renderer::Impl::CreateShadowTarget() {
     D3D11_TEXTURE2D_DESC description{};
     description.Width = m_shadowSize;
@@ -323,6 +345,7 @@ void Renderer::Impl::Resize(std::uint32_t width, std::uint32_t height) {
     m_sceneColor.Reset(); m_sceneRTV.Reset(); m_sceneSRV.Reset();
     m_sceneDepth.Reset(); m_sceneDSV.Reset();
     m_bloomColor.Reset(); m_bloomRTV.Reset(); m_bloomSRV.Reset();
+    m_outputColor.Reset(); m_outputRTV.Reset(); m_outputSRV.Reset();
     m_targetBytes = 0;
     if (!m_graphics || width == 0 || height == 0) {
         return;
@@ -333,9 +356,11 @@ void Renderer::Impl::Resize(std::uint32_t width, std::uint32_t height) {
     const std::uint32_t bloomWidth = std::max(1u, width / 4);
     const std::uint32_t bloomHeight = std::max(1u, height / 4);
     CreateColorTarget(bloomWidth, bloomHeight, m_bloomColor, m_bloomRTV, m_bloomSRV);
+    CreateOutputTarget(width, height);
 
     m_targetBytes = static_cast<std::uint64_t>(width) * height * 8 + // HDR color
         static_cast<std::uint64_t>(width) * height * 4 +            // D24S8
+        static_cast<std::uint64_t>(width) * height * 4 +            // LDR editor output
         static_cast<std::uint64_t>(bloomWidth) * bloomHeight * 8;
     if (m_shadowTexture) {
         m_targetBytes += static_cast<std::uint64_t>(m_shadowSize) * m_shadowSize * 4;
@@ -787,10 +812,11 @@ RenderStats Renderer::Impl::Render(Scene& scene, const Camera& camera, float alp
     context->Draw(3, 0);
     ++m_stats.DrawCalls;
 
-    // 4. ACES, bloom composite and basic color grade into the swap chain.
+    // 4. ACES, bloom composite and basic color grade into the offscreen
+    // editor/game viewport. The swap chain is reserved for the ImGui layer.
     ClearShaderResources();
-    ID3D11RenderTargetView* backBuffer = m_graphics->BackBuffer();
-    context->OMSetRenderTargets(1, &backBuffer, nullptr);
+    ID3D11RenderTargetView* outputTarget = m_outputRTV.Get();
+    context->OMSetRenderTargets(1, &outputTarget, nullptr);
     SetViewport(m_width, m_height);
     m_compositePS->Bind(context);
     context->PSSetConstantBuffers(0, 1, &postBuffer);
@@ -817,6 +843,18 @@ void Renderer::Resize(std::uint32_t width, std::uint32_t height) {
 
 RenderStats Renderer::Render(Scene& scene, const Camera& camera, float interpolationAlpha, float timeSeconds) {
     return m_impl->Render(scene, camera, interpolationAlpha, timeSeconds);
+}
+
+ID3D11ShaderResourceView* Renderer::Output() const {
+    return m_impl->m_outputSRV.Get();
+}
+
+std::uint32_t Renderer::OutputWidth() const {
+    return m_impl->m_width;
+}
+
+std::uint32_t Renderer::OutputHeight() const {
+    return m_impl->m_height;
 }
 
 std::uint64_t Renderer::TargetMemoryBytes() const {

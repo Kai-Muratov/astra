@@ -6,6 +6,8 @@ project(Astra VERSION 0.1.0 LANGUAGES C CXX)
 # See CMakePresets.json for the VS 2026 x64/v145 configuration.
 
 option(ASTRA_BUILD_TESTS "Build portable engine tests" OFF)
+option(ASTRA_DEPLOY_RUNTIME_DLLS "Scan and deploy non-system Windows runtime DLLs" ON)
+set(ASTRA_RUNTIME_SEARCH_PATHS "" CACHE STRING "Additional directories for non-system Windows runtime DLLs")
 
 add_library(astra_math INTERFACE)
 target_include_directories(astra_math INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -131,9 +133,37 @@ if(WIN32)
     target_compile_definitions(lua PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
+add_library(astra_imgui STATIC
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp
+    third_party/imgui/imgui_demo.cpp
+    third_party/imgui/backends/imgui_impl_win32.cpp
+    third_party/imgui/backends/imgui_impl_dx11.cpp
+)
+target_include_directories(astra_imgui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
+target_compile_features(astra_imgui PUBLIC cxx_std_17)
+target_compile_definitions(astra_imgui PRIVATE
+    IMGUI_IMPL_WIN32_DISABLE_GAMEPAD
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    UNICODE
+    _UNICODE
+)
+target_link_libraries(astra_imgui PUBLIC
+    ${ASTRA_DIRECTX_LIBRARIES}
+    dwmapi
+    gdi32
+    imm32
+    user32
+    shell32
+)
+
 set(ASTRA_SOURCES
     src/main.cpp
     src/audio/AudioSystem.cpp
+    src/editor/Editor.cpp
     src/core/FileSystem.cpp
     src/core/Input.cpp
     src/core/Log.cpp
@@ -167,7 +197,7 @@ target_compile_definitions(astra PRIVATE
     _CRT_SECURE_NO_WARNINGS
     ASTRA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
-target_link_libraries(astra PRIVATE lua ${ASTRA_DIRECTX_LIBRARIES})
+target_link_libraries(astra PRIVATE lua astra_imgui ${ASTRA_DIRECTX_LIBRARIES})
 
 if(MSVC)
     # Keep C++17 and source encoding explicit with both v143 and v145 (VS 2026).
@@ -187,6 +217,36 @@ add_custom_command(TARGET astra POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts" "$<TARGET_FILE_DIR:astra>/scripts"
     COMMENT "Deploying Astra shaders, materials, audio and Lua scripts"
 )
+
+if(ASTRA_DEPLOY_RUNTIME_DLLS AND NOT MSVC)
+    if(CMAKE_OBJDUMP AND EXISTS "${CMAKE_OBJDUMP}")
+        set(ASTRA_OBJDUMP_EXECUTABLE "${CMAKE_OBJDUMP}")
+    else()
+        find_program(ASTRA_OBJDUMP_EXECUTABLE
+            NAMES objdump llvm-objdump x86_64-w64-mingw32-objdump)
+    endif()
+    if(ASTRA_OBJDUMP_EXECUTABLE)
+        set(ASTRA_RUNTIME_SCAN_PATHS
+            ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES}
+            ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES}
+            ${ASTRA_RUNTIME_SEARCH_PATHS}
+        )
+        add_custom_command(TARGET astra POST_BUILD
+            COMMAND "${CMAKE_COMMAND}"
+                "-DASTRA_EXECUTABLE=$<TARGET_FILE:astra>"
+                "-DASTRA_OUTPUT_DIR=$<TARGET_FILE_DIR:astra>"
+                "-DASTRA_OBJDUMP=${ASTRA_OBJDUMP_EXECUTABLE}"
+                "-DASTRA_C_COMPILER=${CMAKE_C_COMPILER}"
+                "-DASTRA_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                "-DASTRA_RUNTIME_SEARCH_PATHS=${ASTRA_RUNTIME_SCAN_PATHS}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DeployRuntimeDependencies.cmake"
+            COMMENT "Inventorying PE imports and deploying non-system runtime DLLs"
+            VERBATIM
+        )
+    else()
+        message(WARNING "ASTRA_DEPLOY_RUNTIME_DLLS is ON, but no objdump/llvm-objdump was found; runtime imports will not be scanned")
+    endif()
+endif()
 
 if(ASTRA_BUILD_TESTS)
     astra_add_portable_tests()

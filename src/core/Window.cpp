@@ -87,6 +87,11 @@ LRESULT CALLBACK Window::WindowProc(HWND handle, UINT message, WPARAM wParam, LP
     }
 
     if (window) {
+        if (window->m_messageHandler) {
+            const LRESULT handled = window->m_messageHandler(
+                handle, message, wParam, lParam, window->m_messageHandlerUserData);
+            if (handled != 0) return handled;
+        }
         return window->HandleMessage(message, wParam, lParam);
     }
     return DefWindowProcW(handle, message, wParam, lParam);

@@ -16,6 +16,7 @@
 #include "core/Log.h"
 #include "core/Timer.h"
 #include "core/Window.h"
+#include "editor/Editor.h"
 #include "graphics/Graphics.h"
 #include "graphics/Renderer.h"
 #include "graphics/ResourceManager.h"
@@ -54,13 +55,14 @@ Options ParseOptions(int argc, char** argv) {
 
 void PrintHelp() {
     std::cout <<
-        "Astra DirectX 11 demo\n"
+        "Astra DirectX 11 editor\n"
         "  --model <file.gltf|file.glb>  Load a central glTF model\n"
         "  --shadow <512..2048>          Directional shadow map size (default 1024)\n"
         "  --warp                        Use Microsoft's WARP software adapter\n"
         "  --no-audio                    Disable miniaudio initialization\n"
         "  --help                        Show this message\n"
-        "Controls: WASD moves the object, mouse drag rotates it, Space plays a 3D sound.\n";
+        "Press Play, then click Scene/Game: WASD moves, mouse drag rotates, Space plays a 3D sound.\n"
+        "Scene: RMB orbit, MMB pan, wheel zoom. Stop pauses simulation, not rendering/UI.\n";
 }
 
 struct LogSession {
@@ -80,7 +82,7 @@ int main(int argc, char** argv) {
         }
 
         astra::Window window;
-        if (!window.Create(GetModuleHandleW(nullptr), L"Astra - DirectX 11", 1280, 720)) {
+        if (!window.Create(GetModuleHandleW(nullptr), L"Astra Editor - DirectX 11", 1280, 720)) {
             throw std::runtime_error("Win32 window creation failed");
         }
 
@@ -95,7 +97,8 @@ int main(int argc, char** argv) {
         astra::AudioSystem audio;
         if (options.EnableAudio && audio.Initialize()) {
             audio.LoadSound("space", astra::LocateAsset("assets/audio/space.wav"), true);
-            audio.PlayMusic(astra::LocateAsset("assets/audio/ambient.wav"), true, 0.20f);
+            // No ambient/music autoplay: the editor starts it only on request.
+            audio.SetSimulationPaused(true);
         }
 
         astra::Scene scene;
@@ -186,21 +189,25 @@ int main(int argc, char** argv) {
         if (!scripts.LoadFile(astra::LocateAsset("scripts/demo.lua"))) {
             throw std::runtime_error("Could not load scripts/demo.lua");
         }
-        scripts.OnStart();
+        astra::Camera initialCamera;
+        initialCamera.AspectRatio = static_cast<float>(window.Width()) / static_cast<float>(window.Height());
+        initialCamera.Position = {4.5f, 3.2f, -6.5f};
+        initialCamera.Target = {0.0f, 0.8f, 0.0f};
 
-        astra::Camera camera;
-        camera.AspectRatio = static_cast<float>(window.Width()) / static_cast<float>(window.Height());
-        camera.Position = {4.5f, 3.2f, -6.5f};
-        camera.Target = {0.0f, 0.8f, 0.0f};
+        astra::Editor editor;
+        editor.Initialize(window, graphics, renderer, scene, audio, scripts, initialCamera);
 
         const astra::GpuMemorySnapshot memory = resources.Memory();
         astra::Log::Info("Cached GPU assets: " + std::to_string(memory.CurrentTotal() / (1024 * 1024)) +
             " MiB; renderer targets: " + std::to_string(renderer.TargetMemoryBytes() / (1024 * 1024)) + " MiB");
 
+        editor.SetStatistics(0, 0, 0, memory.CurrentTotal(), renderer.TargetMemoryBytes());
         constexpr double kFixedDelta = 1.0 / 60.0;
         double accumulator = 0.0;
         double titleElapsed = 0.0;
         std::uint32_t titleFrames = 0;
+        bool simulationStarted = false;
+        bool wasPlaying = editor.IsPlaying();
         astra::Timer timer;
         timer.Reset();
 
@@ -208,6 +215,7 @@ int main(int argc, char** argv) {
             double frameDelta = timer.Tick();
             frameDelta = std::min(frameDelta, 0.25);
             window.PollEvents();
+            if (!window.IsRunning()) break;
 
             const std::uint32_t width = window.Width();
             const std::uint32_t height = window.Height();
@@ -217,37 +225,75 @@ int main(int argc, char** argv) {
                 continue;
             }
             if (width != graphics.Width() || height != graphics.Height()) {
+                // Only the OS swap chain follows the window. The scene target
+                // follows the central viewport and is resized after Present.
                 graphics.Resize(width, height);
-                renderer.Resize(width, height);
-                camera.AspectRatio = static_cast<float>(width) / static_cast<float>(height);
             }
 
-            accumulator += frameDelta;
-            int steps = 0;
-            while (accumulator >= kFixedDelta && steps < 5) {
-                scene.BeginStep();
-                scripts.OnUpdate(static_cast<float>(kFixedDelta));
-                scene.Update(static_cast<float>(kFixedDelta));
+            editor.NewFrame(static_cast<float>(frameDelta));
+            editor.Build();
+            const bool playing = editor.IsPlaying();
+            if (playing != wasPlaying) {
+                audio.SetSimulationPaused(!playing);
+                wasPlaying = playing;
+            }
+            if (editor.ConsumeStartRequest() && !simulationStarted) {
+                scripts.OnStart();
+                simulationStarted = true;
+            }
+
+            if (playing) {
+                accumulator += frameDelta;
+                int steps = 0;
+                while (accumulator >= kFixedDelta && steps < 5) {
+                    scene.BeginStep();
+                    scripts.OnUpdate(static_cast<float>(kFixedDelta));
+                    scene.Update(static_cast<float>(kFixedDelta));
+                    window.GetInput().EndLogicalStep();
+                    accumulator -= kFixedDelta;
+                    ++steps;
+                }
+                if (steps == 5 && accumulator >= kFixedDelta) {
+                    accumulator = 0.0; // Do not spiral after a breakpoint or a long stall.
+                }
+            } else {
+                accumulator = 0.0;
+                // Do not carry a click/key press from the editor into a later resume.
                 window.GetInput().EndLogicalStep();
-                accumulator -= kFixedDelta;
-                ++steps;
-            }
-            if (steps == 5 && accumulator >= kFixedDelta) {
-                accumulator = 0.0; // Do not spiral after a breakpoint or a long stall.
             }
 
+            astra::Camera& camera = editor.ActiveCamera();
+            const std::uint32_t outputWidth = renderer.OutputWidth();
+            const std::uint32_t outputHeight = renderer.OutputHeight();
+            if (outputWidth > 0 && outputHeight > 0) {
+                camera.AspectRatio = static_cast<float>(outputWidth) / static_cast<float>(outputHeight);
+            }
             audio.SetListener(camera.Position, camera.Forward(), camera.Up);
-            const float alpha = static_cast<float>(accumulator / kFixedDelta);
-            const astra::RenderStats stats = renderer.Render(scene, camera, alpha, static_cast<float>(timer.Elapsed()));
+            const float alpha = playing ? static_cast<float>(accumulator / kFixedDelta) : 1.0f;
+            const astra::RenderStats stats = renderer.Render(
+                scene, camera, alpha, static_cast<float>(timer.Elapsed()));
+            const auto currentMemory = resources.Memory();
+            editor.SetStatistics(stats.DrawCalls, stats.Instances, stats.CulledItems,
+                currentMemory.CurrentTotal(), renderer.TargetMemoryBytes());
+            editor.Render();
             graphics.Present(true);
+
+            std::uint32_t viewportWidth = 0;
+            std::uint32_t viewportHeight = 0;
+            editor.RequestedViewportSize(viewportWidth, viewportHeight);
+            if (viewportWidth > 0 && viewportHeight > 0 &&
+                (viewportWidth != renderer.OutputWidth() || viewportHeight != renderer.OutputHeight())) {
+                // ImGui's current draw list can still reference the old SRV.
+                // Recreate targets only after its draw data has been submitted.
+                renderer.Resize(viewportWidth, viewportHeight);
+            }
 
             ++titleFrames;
             titleElapsed += frameDelta;
             if (titleElapsed >= 0.5) {
                 const double fps = titleFrames / titleElapsed;
-                const auto currentMemory = resources.Memory();
-                const std::wstring title = L"Astra | " + std::to_wstring(static_cast<int>(fps + 0.5)) +
-                    L" FPS | " + std::to_wstring(stats.DrawCalls) + L" draws | " +
+                const std::wstring title = L"Astra Editor | " + std::to_wstring(static_cast<int>(fps + 0.5)) +
+                    L" FPS | " + std::to_wstring(stats.DrawCalls) + L" scene draws | " +
                     std::to_wstring(stats.Instances) + L" instances | " +
                     std::to_wstring(currentMemory.CurrentTotal() / (1024 * 1024)) + L" MiB assets";
                 window.SetTitle(title);

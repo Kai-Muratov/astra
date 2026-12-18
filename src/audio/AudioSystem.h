@@ -24,6 +24,13 @@ public:
     bool PlaySound(const std::string& name);
     bool PlaySound(const std::string& name, const Vec3& position);
     bool PlayMusic(const std::filesystem::path& path, bool loop = true, float volume = 0.35f);
+    void StopMusic();
+    bool IsMusicPlaying() const;
+    void SetMusicVolume(float volume);
+    float MusicVolume() const;
+    // Pauses positional/non-positional effects at their current PCM cursor.
+    // Intentional music is independent and remains under explicit UI control.
+    void SetSimulationPaused(bool paused);
     void SetListener(const Vec3& position, const Vec3& forward, const Vec3& up);
 
 private:
