@@ -37,6 +37,10 @@ foreach(compiler IN LISTS ASTRA_COMPILERS)
         "${compiler_dir}/../x86_64-w64-mingw32/lib"
     )
 endforeach()
+# Prefer the selected toolchain over stale files from an earlier build. The
+# output directory is a fallback so an incremental relink can reuse DLLs that
+# were deployed previously.
+list(APPEND ASTRA_SEARCH_PATHS "${ASTRA_OUTPUT_DIR}")
 list(REMOVE_DUPLICATES ASTRA_SEARCH_PATHS)
 
 # These are supplied by Windows or by its UCRT/API-set loader. MSVC redist
@@ -79,6 +83,12 @@ function(astra_read_imports file output)
         return()
     endif()
     string(REGEX MATCHALL "DLL Name:[^\r\n]+" lines "${text}")
+    if(NOT lines)
+        set(${output} "" PARENT_SCOPE)
+        set(${output}_STATUS FALSE PARENT_SCOPE)
+        set(${output}_ERROR "No PE DLL imports found in objdump output" PARENT_SCOPE)
+        return()
+    endif()
     set(imports "")
     foreach(line IN LISTS lines)
         string(REGEX REPLACE "^.*DLL Name:[ \t]*" "" dll "${line}")
