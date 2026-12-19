@@ -21,6 +21,7 @@
 #include "audio/AudioSystem.h"
 #include "editor/AssetCatalog.h"
 #include "editor/GameExporter.h"
+#include "editor/ViewportMath.h"
 #include "core/FileSystem.h"
 #include "core/Input.h"
 #include "core/Window.h"
@@ -53,7 +54,7 @@ ImTextureRef TextureRef(ID3D11ShaderResourceView* view) {
 bool ProjectToScreen(const Camera& camera, const Vec3& world,
     const ImVec2& origin, const ImVec2& size, ImVec2& result) {
     const Vec4 clip = camera.ViewProjection().Transform({world, 1.0f});
-    if (clip.w <= 0.0001f) return false;
+    if (clip.w <= 0.0001f || clip.z < 0.0f) return false;
     const float inverseW = 1.0f / clip.w;
     const float x = clip.x * inverseW;
     const float y = clip.y * inverseW;
@@ -770,21 +771,37 @@ struct Editor::Impl {
     void DrawGrid(const Camera& camera, const ImVec2& origin, const ImVec2& size) {
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         ImGui::PushClipRect(origin, {origin.x + size.x, origin.y + size.y}, true);
-        for (int line = -10; line <= 10; ++line) {
-            const float coordinate = static_cast<float>(line);
+        const Mat4 view = camera.View();
+        auto drawLine = [&](Vec3 start, Vec3 end, ImU32 color, float thickness) {
+            // Clip in view space before projecting. Otherwise one endpoint
+            // behind the camera invalidates the entire grid line.
+            if (!ClipLineToNearPlane(view, camera.NearPlane, start, end)) return;
             ImVec2 a = {};
             ImVec2 b = {};
-            const bool major = line == 0;
-            const ImU32 color = major ? IM_COL32(110, 100, 75, 150) : IM_COL32(75, 85, 95, 90);
-            if (ProjectToScreen(camera, {coordinate, 0.015f, -10.0f}, origin, size, a) &&
-                ProjectToScreen(camera, {coordinate, 0.015f, 10.0f}, origin, size, b)) {
-                drawList->AddLine(a, b, color, major ? 1.5f : 1.0f);
+            if (ProjectToScreen(camera, start, origin, size, a) &&
+                ProjectToScreen(camera, end, origin, size, b)) {
+                drawList->AddLine(a, b, color, thickness);
             }
-            const ImU32 zColor = major ? IM_COL32(75, 100, 140, 150) : IM_COL32(75, 85, 95, 90);
-            if (ProjectToScreen(camera, {-10.0f, 0.015f, coordinate}, origin, size, a) &&
-                ProjectToScreen(camera, {10.0f, 0.015f, coordinate}, origin, size, b)) {
-                drawList->AddLine(a, b, zColor, major ? 1.5f : 1.0f);
-            }
+        };
+
+        constexpr float extent = 20.0f;
+        for (int line = -20; line <= 20; ++line) {
+            if (line == 0) continue; // World axes are drawn separately below.
+            const float coordinate = static_cast<float>(line);
+            const bool major = line % 5 == 0;
+            const ImU32 color = major ? IM_COL32(105, 115, 125, 135) : IM_COL32(75, 85, 95, 80);
+            const float thickness = major ? 1.25f : 1.0f;
+            drawLine({coordinate, 0.015f, -extent}, {coordinate, 0.015f, extent}, color, thickness);
+            drawLine({-extent, 0.015f, coordinate}, {extent, 0.015f, coordinate}, color, thickness);
+        }
+        drawLine({-extent, 0.02f, 0.0f}, {extent, 0.02f, 0.0f}, IM_COL32(220, 85, 85, 220), 2.0f);
+        drawLine({0.0f, 0.02f, -extent}, {0.0f, 0.02f, extent}, IM_COL32(75, 140, 235, 220), 2.0f);
+        ImVec2 axisLabel = {};
+        if (ProjectToScreen(camera, {extent, 0.02f, 0.0f}, origin, size, axisLabel)) {
+            drawList->AddText({axisLabel.x + 4.0f, axisLabel.y - 14.0f}, IM_COL32(240, 110, 110, 255), "X");
+        }
+        if (ProjectToScreen(camera, {0.0f, 0.02f, extent}, origin, size, axisLabel)) {
+            drawList->AddText({axisLabel.x + 4.0f, axisLabel.y - 14.0f}, IM_COL32(110, 165, 255, 255), "Z");
         }
         ImGui::PopClipRect();
     }

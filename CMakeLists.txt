@@ -58,6 +58,10 @@ function(astra_add_portable_tests)
     target_link_libraries(astra_editor_camera_tests PRIVATE astra_math)
     add_test(NAME astra_editor_camera_tests COMMAND astra_editor_camera_tests)
 
+    add_executable(astra_viewport_math_tests tests/ViewportMathTests.cpp)
+    target_link_libraries(astra_viewport_math_tests PRIVATE astra_math)
+    add_test(NAME astra_viewport_math_tests COMMAND astra_viewport_math_tests)
+
     add_executable(astra_asset_catalog_tests
         tests/AssetCatalogTests.cpp
         src/editor/AssetCatalog.cpp
