@@ -79,6 +79,13 @@ function(astra_add_portable_tests)
     target_link_libraries(astra_viewport_math_tests PRIVATE astra_math)
     add_test(NAME astra_viewport_math_tests COMMAND astra_viewport_math_tests)
 
+    add_executable(astra_gizmo_math_tests
+        tests/GizmoMathTests.cpp
+        src/editor/GizmoMath.cpp
+    )
+    target_link_libraries(astra_gizmo_math_tests PRIVATE astra_math)
+    add_test(NAME astra_gizmo_math_tests COMMAND astra_gizmo_math_tests)
+
     add_executable(astra_procedural_sphere_tests
         tests/ProceduralSphereTests.cpp
         src/scene/ProceduralSphere.cpp
@@ -319,6 +326,7 @@ set(ASTRA_SOURCES
     src/editor/Editor.cpp
     src/editor/EditorCamera.cpp
     src/editor/AssetCatalog.cpp
+    src/editor/GizmoMath.cpp
     src/editor/ScriptDocument.cpp
     src/editor/GameExporter.cpp
     src/core/FileSystem.cpp
