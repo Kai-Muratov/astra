@@ -34,6 +34,21 @@ function(astra_add_portable_tests)
     target_link_libraries(astra_input_tests PRIVATE astra_math)
     add_test(NAME astra_input_tests COMMAND astra_input_tests)
 
+    set(THREADS_PREFER_PTHREAD_FLAG ON)
+    find_package(Threads REQUIRED)
+    add_executable(astra_audio_tests
+        tests/AudioSystemTests.cpp
+        src/audio/AudioSystem.cpp
+        src/core/Log.cpp
+    )
+    target_include_directories(astra_audio_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+    target_compile_definitions(astra_audio_tests PRIVATE MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL)
+    target_link_libraries(astra_audio_tests PRIVATE astra_math Threads::Threads ${CMAKE_DL_LIBS})
+    if(WIN32)
+        target_link_libraries(astra_audio_tests PRIVATE winmm)
+    endif()
+    add_test(NAME astra_audio_tests COMMAND astra_audio_tests)
+
     add_executable(astra_filesystem_tests
         tests/FileSystemTests.cpp
         src/core/FileSystem.cpp

@@ -28,6 +28,22 @@ public:
     bool IsMusicPlaying() const;
     void SetMusicVolume(float volume);
     float MusicVolume() const;
+
+    // Independent asset-preview channel. Loading is silent; Play resumes from
+    // the current cursor, Pause preserves it, and Stop rewinds to zero.
+    bool LoadPreview(const std::filesystem::path& path);
+    void UnloadPreview();
+    bool PlayPreview();
+    void PausePreview();
+    void StopPreview();
+    bool IsPreviewLoaded() const;
+    bool IsPreviewPlaying() const;
+    float PreviewTime() const;
+    float PreviewDuration() const;
+    bool SeekPreview(float seconds);
+    void SetPreviewVolume(float volume);
+    float PreviewVolume() const;
+
     // Pauses positional/non-positional effects at their current PCM cursor.
     // Intentional music is independent and remains under explicit UI control.
     void SetSimulationPaused(bool paused);

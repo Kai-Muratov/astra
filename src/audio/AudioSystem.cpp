@@ -1,5 +1,7 @@
 #include "audio/AudioSystem.h"
 
+#include <algorithm>
+#include <cmath>
 #include <unordered_map>
 #include <utility>
 
@@ -29,6 +31,11 @@ struct AudioSystem::Impl {
     ma_sound Music{};
     bool MusicInitialized = false;
     float MusicVolume = 0.35f;
+    ma_sound Preview{};
+    bool PreviewInitialized = false;
+    bool PreviewPaused = false;
+    float PreviewPausedTime = 0.0f;
+    float PreviewVolume = 0.8f;
     bool SimulationPaused = false;
 
     bool InitializeSound(ma_sound& sound, const std::filesystem::path& path, ma_uint32 flags) {
@@ -76,6 +83,7 @@ void AudioSystem::Shutdown() {
         ma_sound_uninit(&m_impl->Music);
         m_impl->MusicInitialized = false;
     }
+    UnloadPreview();
     if (m_impl->EngineInitialized) {
         ma_engine_uninit(&m_impl->Engine);
         m_impl->EngineInitialized = false;
@@ -164,6 +172,96 @@ void AudioSystem::SetMusicVolume(float volume) {
 
 float AudioSystem::MusicVolume() const {
     return m_impl ? m_impl->MusicVolume : 0.0f;
+}
+
+bool AudioSystem::LoadPreview(const std::filesystem::path& path) {
+    UnloadPreview();
+    if (!IsInitialized()) return false;
+    if (!m_impl->InitializeSound(m_impl->Preview, path, MA_SOUND_FLAG_STREAM)) {
+        Log::Warn("Could not load audio preview '" + path.string() + "'");
+        return false;
+    }
+    m_impl->PreviewInitialized = true;
+    m_impl->PreviewPaused = false;
+    m_impl->PreviewPausedTime = 0.0f;
+    ma_sound_set_spatialization_enabled(&m_impl->Preview, MA_FALSE);
+    ma_sound_set_looping(&m_impl->Preview, MA_FALSE);
+    ma_sound_set_volume(&m_impl->Preview, m_impl->PreviewVolume);
+    return true;
+}
+
+void AudioSystem::UnloadPreview() {
+    if (!m_impl || !m_impl->PreviewInitialized) return;
+    ma_sound_uninit(&m_impl->Preview);
+    m_impl->PreviewInitialized = false;
+    m_impl->PreviewPaused = false;
+    m_impl->PreviewPausedTime = 0.0f;
+}
+
+bool AudioSystem::PlayPreview() {
+    if (!m_impl || !m_impl->PreviewInitialized) return false;
+    if (m_impl->PreviewPaused) {
+        if (!SeekPreview(m_impl->PreviewPausedTime)) return false;
+        m_impl->PreviewPaused = false;
+    } else if (ma_sound_at_end(&m_impl->Preview)) {
+        if (!SeekPreview(0.0f)) return false;
+    }
+    return ma_sound_start(&m_impl->Preview) == MA_SUCCESS;
+}
+
+void AudioSystem::PausePreview() {
+    if (!m_impl || !m_impl->PreviewInitialized || m_impl->PreviewPaused || !IsPreviewPlaying()) return;
+    m_impl->PreviewPausedTime = PreviewTime();
+    ma_sound_stop(&m_impl->Preview);
+    m_impl->PreviewPaused = true;
+}
+
+void AudioSystem::StopPreview() {
+    if (!m_impl || !m_impl->PreviewInitialized) return;
+    ma_sound_stop(&m_impl->Preview);
+    ma_sound_seek_to_pcm_frame(&m_impl->Preview, 0);
+    m_impl->PreviewPaused = false;
+    m_impl->PreviewPausedTime = 0.0f;
+}
+
+bool AudioSystem::IsPreviewLoaded() const {
+    return m_impl && m_impl->PreviewInitialized;
+}
+
+bool AudioSystem::IsPreviewPlaying() const {
+    return m_impl && m_impl->PreviewInitialized && ma_sound_is_playing(&m_impl->Preview) == MA_TRUE;
+}
+
+float AudioSystem::PreviewTime() const {
+    if (!m_impl || !m_impl->PreviewInitialized) return 0.0f;
+    if (m_impl->PreviewPaused) return m_impl->PreviewPausedTime;
+    float time = 0.0f;
+    return ma_sound_get_cursor_in_seconds(&m_impl->Preview, &time) == MA_SUCCESS ? time : 0.0f;
+}
+
+float AudioSystem::PreviewDuration() const {
+    if (!m_impl || !m_impl->PreviewInitialized) return 0.0f;
+    float duration = 0.0f;
+    return ma_sound_get_length_in_seconds(&m_impl->Preview, &duration) == MA_SUCCESS ? duration : 0.0f;
+}
+
+bool AudioSystem::SeekPreview(float seconds) {
+    if (!m_impl || !m_impl->PreviewInitialized || !std::isfinite(seconds)) return false;
+    const float duration = PreviewDuration();
+    seconds = std::max(0.0f, duration > 0.0f ? std::min(seconds, duration) : seconds);
+    if (ma_sound_seek_to_second(&m_impl->Preview, seconds) != MA_SUCCESS) return false;
+    if (m_impl->PreviewPaused) m_impl->PreviewPausedTime = seconds;
+    return true;
+}
+
+void AudioSystem::SetPreviewVolume(float volume) {
+    if (!m_impl) return;
+    m_impl->PreviewVolume = Saturate(volume);
+    if (m_impl->PreviewInitialized) ma_sound_set_volume(&m_impl->Preview, m_impl->PreviewVolume);
+}
+
+float AudioSystem::PreviewVolume() const {
+    return m_impl ? m_impl->PreviewVolume : 0.0f;
 }
 
 void AudioSystem::SetSimulationPaused(bool paused) {
