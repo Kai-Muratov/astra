@@ -1,6 +1,7 @@
 #include "core/FileSystem.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -22,6 +23,26 @@ std::filesystem::path NormalizedAbsolutePath(const std::filesystem::path& path) 
 
 std::string PathCacheKey(const std::filesystem::path& path) {
     return NormalizedAbsolutePath(path).generic_string();
+}
+
+std::string FormatByteSize(std::uint64_t bytes) {
+    char text[64]{};
+    constexpr double kKiB = 1024.0;
+    constexpr double kMiB = kKiB * 1024.0;
+    constexpr double kGiB = kMiB * 1024.0;
+    constexpr double kTiB = kGiB * 1024.0;
+    if (bytes >= static_cast<std::uint64_t>(kTiB)) {
+        std::snprintf(text, sizeof(text), "%.1f TiB", static_cast<double>(bytes) / kTiB);
+    } else if (bytes >= static_cast<std::uint64_t>(kGiB)) {
+        std::snprintf(text, sizeof(text), "%.1f GiB", static_cast<double>(bytes) / kGiB);
+    } else if (bytes >= static_cast<std::uint64_t>(kMiB)) {
+        std::snprintf(text, sizeof(text), "%.1f MiB", static_cast<double>(bytes) / kMiB);
+    } else if (bytes >= static_cast<std::uint64_t>(kKiB)) {
+        std::snprintf(text, sizeof(text), "%.1f KiB", static_cast<double>(bytes) / kKiB);
+    } else {
+        std::snprintf(text, sizeof(text), "%llu B", static_cast<unsigned long long>(bytes));
+    }
+    return text;
 }
 
 namespace {

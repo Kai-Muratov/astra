@@ -152,6 +152,39 @@ void DrawAssetTypeIcon(AssetKind kind, ImDrawList* drawList,
         IM_COL32(235, 240, 245, 255), label);
 }
 
+struct ModelMetadata {
+    std::size_t Nodes = 0;
+    std::size_t Meshes = 0;
+    std::size_t Primitives = 0;
+    std::size_t Vertices = 0;
+    std::size_t Triangles = 0;
+    std::size_t Materials = 0;
+    std::size_t Skins = 0;
+    std::size_t Joints = 0;
+    std::size_t Animations = 0;
+    std::uint64_t MeshBytes = 0;
+};
+
+ModelMetadata CalculateModelMetadata(const Model& model) {
+    ModelMetadata metadata;
+    metadata.Nodes = model.Nodes.size();
+    metadata.Meshes = model.Meshes.size();
+    metadata.Materials = model.Materials.size();
+    metadata.Skins = model.Skins.size();
+    metadata.Animations = model.Animations.size();
+    for (const auto& mesh : model.Meshes) {
+        if (!mesh.Gpu) continue;
+        metadata.Primitives += mesh.Gpu->Primitives().size();
+        metadata.Vertices += mesh.Gpu->VertexCount();
+        metadata.MeshBytes += mesh.Gpu->MemoryBytes();
+        for (const auto& primitive : mesh.Gpu->Primitives()) {
+            metadata.Triangles += primitive.IndexCount / 3u;
+        }
+    }
+    for (const auto& skin : model.Skins) metadata.Joints += skin.Joints.size();
+    return metadata;
+}
+
 } // namespace
 
 struct Editor::Impl {
@@ -1052,6 +1085,56 @@ struct Editor::Impl {
         material.AlphaCutoff = Saturate(material.AlphaCutoff);
     }
 
+    void DrawModelMetadata(const Model& model, const std::filesystem::path& source,
+        const SceneObject* object, bool defaultOpen) {
+        const ImGuiTreeNodeFlags flags = defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+        if (!ImGui::CollapsingHeader("Model metadata", flags)) return;
+        const ModelMetadata metadata = CalculateModelMetadata(model);
+        ImGui::TextDisabled("Nodes: %zu | Meshes: %zu | Primitives: %zu",
+            metadata.Nodes, metadata.Meshes, metadata.Primitives);
+        ImGui::TextDisabled("Vertices: %zu | Triangles: %zu", metadata.Vertices, metadata.Triangles);
+        ImGui::TextDisabled("Materials: %zu | Skins: %zu | Joints: %zu",
+            metadata.Materials, metadata.Skins, metadata.Joints);
+        const std::string meshBytes = FormatByteSize(metadata.MeshBytes);
+        ImGui::TextDisabled("Animation clips: %zu | Mesh GPU memory: %s",
+            metadata.Animations, meshBytes.c_str());
+
+        if (source.empty()) {
+            ImGui::TextDisabled("Source: procedural geometry");
+        } else {
+            ImGui::TextDisabled("Source: %s", source.generic_string().c_str());
+            std::error_code code;
+            const std::filesystem::path resolved = ResolveProjectPath(source);
+            const std::uintmax_t size = std::filesystem::file_size(resolved, code);
+            if (!code) {
+                const std::string fileSize = FormatByteSize(static_cast<std::uint64_t>(size));
+                ImGui::TextDisabled("File size: %s", fileSize.c_str());
+            } else {
+                ImGui::TextDisabled("File size: unavailable (%s)", code.message().c_str());
+            }
+        }
+        if (object) {
+            Vec3 center{};
+            float radius = 0.0f;
+            if (ObjectBounds(*object, center, radius)) {
+                ImGui::TextDisabled("World bounds center: %.3f, %.3f, %.3f", center.x, center.y, center.z);
+                ImGui::TextDisabled("World bounds radius: %.3f", radius);
+            }
+        }
+        if (!model.Animations.empty()) {
+            ImGui::TextDisabled("Clip details:");
+            const std::size_t visibleClips = std::min<std::size_t>(model.Animations.size(), 8);
+            for (std::size_t index = 0; index < visibleClips; ++index) {
+                const auto& clip = model.Animations[index];
+                ImGui::TextDisabled("  %s | %.3f s | %zu channel(s)",
+                    clip.Name.empty() ? "<unnamed>" : clip.Name.c_str(), clip.Duration, clip.Channels.size());
+            }
+            if (visibleClips < model.Animations.size()) {
+                ImGui::TextDisabled("  ... %zu more clip(s)", model.Animations.size() - visibleClips);
+            }
+        }
+    }
+
     void DrawObjectInspector(SceneObject& object) {
         char name[256]{};
         std::snprintf(name, sizeof(name), "%s", object.Name().c_str());
@@ -1063,7 +1146,6 @@ struct Editor::Impl {
                 Dirty = true;
             }
         }
-        if (!object.SourcePath.empty()) ImGui::TextDisabled("Source: %s", object.SourcePath.generic_string().c_str());
         ImGui::Checkbox("Visible", &object.Visible);
         ImGui::Checkbox("Casts shadow", &object.CastsShadow);
         Vec3 position = object.GetPosition();
@@ -1078,6 +1160,7 @@ struct Editor::Impl {
         if (ImGui::ColorEdit4("Object tint", &tint.x)) object.SetTint(tint);
 
         const auto& model = object.GetModel();
+        if (model) DrawModelMetadata(*model, object.SourcePath, &object, true);
         if (model && !model->Animations.empty() &&
             ImGui::CollapsingHeader("Animations", ImGuiTreeNodeFlags_DefaultOpen)) {
             for (std::size_t index = 0; index < model->Animations.size(); ++index) {
@@ -1634,6 +1717,7 @@ struct Editor::Impl {
             ImGui::TextDisabled("%zu mesh(es), %zu material(s), %zu animation clip(s)",
                 model ? model->Meshes.size() : 0, model ? model->Materials.size() : 0,
                 model ? model->Animations.size() : 0);
+            if (model) DrawModelMetadata(*model, PreviewPath, PreviewObject.get(), false);
             if (ImGui::Button("Place in Scene")) CreateModel(PreviewPath);
         } else {
             ImGui::TextDisabled("Model preview is unavailable. See astra.log for import details.");
@@ -1789,12 +1873,14 @@ struct Editor::Impl {
                 }
                 if (hovered) {
                     const std::string kindName = AssetCatalog::KindName(entry.Kind);
+                    const std::string typeAndSize = entry.Directory ? kindName :
+                        kindName + " | " + FormatByteSize(entry.Size);
                     if (thumbnail) {
                         ImGui::SetTooltip("%s\n%s\n%ux%u texture\nDouble-click to preview",
-                            kindName.c_str(), entry.FullPath.generic_string().c_str(),
+                            typeAndSize.c_str(), entry.FullPath.generic_string().c_str(),
                             thumbnail->Width(), thumbnail->Height());
                     } else {
-                        ImGui::SetTooltip("%s\n%s\n%s", kindName.c_str(),
+                        ImGui::SetTooltip("%s\n%s\n%s", typeAndSize.c_str(),
                             entry.FullPath.generic_string().c_str(),
                             entry.Directory ? "Double-click to open" :
                                 "Double-click to preview/open; drag models to Scene");

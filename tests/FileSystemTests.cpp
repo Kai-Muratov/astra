@@ -15,6 +15,12 @@ int main() {
             ++failures;
         }
     };
+    expect(astra::FormatByteSize(0) == "0 B", "zero bytes have a readable size");
+    expect(astra::FormatByteSize(512) == "512 B", "small sizes remain in bytes");
+    expect(astra::FormatByteSize(1536) == "1.5 KiB", "KiB formatting uses binary units");
+    expect(astra::FormatByteSize(2ull * 1024ull * 1024ull) == "2.0 MiB",
+        "MiB formatting uses binary units");
+
     const auto root = std::filesystem::temp_directory_path() /
         ("astra-filesystem-" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()));
     const auto deployed = root / "deployed";

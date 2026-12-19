@@ -58,6 +58,7 @@ void Mesh::Create(Graphics& graphics, const MeshData& data) {
     ThrowIfFailed(
         graphics.Device()->CreateBuffer(&vertexDescription, &vertexData, m_vertexBuffer.Put()),
         "ID3D11Device::CreateBuffer(vertices)");
+    m_vertexCount = static_cast<std::uint32_t>(data.Vertices.size());
 
     m_primitives.clear();
     m_primitives.reserve(data.Primitives.size());
