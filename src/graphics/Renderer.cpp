@@ -13,6 +13,8 @@
 #include "core/Log.h"
 #include "graphics/ResourceManager.h"
 #include "scene/Frustum.h"
+#include "scene/Material.h"
+#include "scene/Skinning.h"
 
 namespace astra {
 namespace {
@@ -36,7 +38,7 @@ struct ObjectConstants {
 };
 
 struct BoneConstants {
-    Mat4 Bones[64];
+    Mat4 Bones[kMaxSkinJoints];
 };
 
 struct PostConstants {
@@ -44,11 +46,20 @@ struct PostConstants {
     Vec4 GradeParams;
 };
 
+struct SkyboxConstants {
+    Mat4 InverseViewProjection;
+    Vec4 CameraPosition;
+    Vec4 SkyColor;
+    Vec4 GroundColor;
+    Vec4 Params;
+};
+
 static_assert(sizeof(FrameConstants) == 224, "Frame constant layout mismatch");
 static_assert(sizeof(ObjectConstants) == 160, "Object constant layout mismatch");
 static_assert(sizeof(BoneConstants) == 4096, "Bone constant layout mismatch");
 static_assert(sizeof(Material::Constants) == 80, "Material constant layout mismatch");
 static_assert(sizeof(PostConstants) == 32, "Post constant layout mismatch");
+static_assert(sizeof(SkyboxConstants) == 128, "Skybox constant layout mismatch");
 
 template <typename T>
 void CreateConstantBuffer(ID3D11Device* device, ComPtr<ID3D11Buffer>& buffer) {
@@ -151,9 +162,11 @@ struct Renderer::Impl {
     void UpdateObjectConstants(const RenderItem& item, std::uint32_t instanceCount,
         const Scene& scene, bool shadowPass);
     void UpdateMaterialConstants(const Material& material);
-    void BindMaterialTextures(const Material& material, bool shadowPass);
+    void BindMaterialTextures(const Material& material, bool shadowPass, bool shadowsEnabled);
+    void DrawSkybox(const Scene& scene, const Camera& camera);
     void ClearShaderResources();
     void SetViewport(std::uint32_t width, std::uint32_t height);
+    void PresentToBackBuffer();
 
     Graphics* m_graphics = nullptr;
     ResourceManager* m_resources = nullptr;
@@ -186,6 +199,9 @@ struct Renderer::Impl {
     std::shared_ptr<Shader> m_postVS;
     std::shared_ptr<Shader> m_bloomPS;
     std::shared_ptr<Shader> m_compositePS;
+    std::shared_ptr<Shader> m_presentPS;
+    std::shared_ptr<Shader> m_skyboxVS;
+    std::shared_ptr<Shader> m_skyboxPS;
 
     std::shared_ptr<Texture> m_defaultAlbedo;
     std::shared_ptr<Texture> m_defaultNormal;
@@ -198,6 +214,7 @@ struct Renderer::Impl {
     ComPtr<ID3D11Buffer> m_boneCB;
     ComPtr<ID3D11Buffer> m_materialCB;
     ComPtr<ID3D11Buffer> m_postCB;
+    ComPtr<ID3D11Buffer> m_skyboxCB;
     ComPtr<ID3D11Buffer> m_instanceBuffer;
     std::vector<InstanceData> m_instances;
     std::size_t m_instanceCapacity = 0;
@@ -230,6 +247,9 @@ void Renderer::Impl::Initialize(Graphics& graphics, ResourceManager& resources, 
     m_postVS = resources.LoadShader(LocateAsset(shaderDirectory / "Post.hlsl"), "VSMain", ShaderStage::Vertex);
     m_bloomPS = resources.LoadShader(LocateAsset(shaderDirectory / "Post.hlsl"), "BloomPS", ShaderStage::Pixel);
     m_compositePS = resources.LoadShader(LocateAsset(shaderDirectory / "Post.hlsl"), "CompositePS", ShaderStage::Pixel);
+    m_presentPS = resources.LoadShader(LocateAsset(shaderDirectory / "Post.hlsl"), "PresentPS", ShaderStage::Pixel);
+    m_skyboxVS = resources.LoadShader(LocateAsset(shaderDirectory / "Skybox.hlsl"), "VSMain", ShaderStage::Vertex);
+    m_skyboxPS = resources.LoadShader(LocateAsset(shaderDirectory / "Skybox.hlsl"), "PSMain", ShaderStage::Pixel);
 
     m_defaultAlbedo = resources.DefaultAlbedo();
     m_defaultNormal = resources.DefaultNormal();
@@ -245,6 +265,7 @@ void Renderer::Impl::Initialize(Graphics& graphics, ResourceManager& resources, 
     CreateConstantBuffer<BoneConstants>(device, m_boneCB);
     CreateConstantBuffer<Material::Constants>(device, m_materialCB);
     CreateConstantBuffer<PostConstants>(device, m_postCB);
+    CreateConstantBuffer<SkyboxConstants>(device, m_skyboxCB);
     CreateStates();
     CreateShadowTarget();
     Resize(graphics.Width(), graphics.Height());
@@ -490,18 +511,20 @@ std::vector<RenderItem> Renderer::Impl::BuildItems(const Scene& scene, const Cam
             const ModelMesh& modelMesh = model.Meshes[node.Mesh];
             if (!modelMesh.Gpu) continue;
 
-            const bool skinned = node.Skin >= 0 && node.Skin < static_cast<int>(model.Skins.size()) &&
-                modelMesh.HasSkinning;
             const Mat4 nodeWorld = object->NodeWorld(static_cast<int>(nodeIndex), alpha);
-            const Mat4 world = skinned ? root : root * nodeWorld;
-            const Mat4 boundsWorld = skinned ? root * nodeWorld : world;
             const BoundingSphere& bounds = modelMesh.Gpu->Bounds();
-            const Vec3 center = boundsWorld.TransformPoint(bounds.Center);
-            const float radius = bounds.Radius * MaxScaleComponent(boundsWorld) * (skinned ? 2.0f : 1.0f);
-            const LightKey lights = SelectLights(scene, center, radius);
-
             for (std::size_t primitiveIndex = 0; primitiveIndex < modelMesh.Gpu->Primitives().size(); ++primitiveIndex) {
                 const Primitive& primitive = modelMesh.Gpu->Primitives()[primitiveIndex];
+                // glTF permits mixed meshes. Unskinned primitives retain the
+                // node transform even when another primitive uses this skin.
+                const bool skinned = primitive.HasSkinning &&
+                    node.Skin >= 0 && node.Skin < static_cast<int>(model.Skins.size());
+                const Mat4 world = ResolvePrimitiveWorld(root, nodeWorld, skinned);
+                const Mat4 boundsWorld = skinned ? root * nodeWorld : world;
+                const Vec3 center = boundsWorld.TransformPoint(bounds.Center);
+                const float radius = bounds.Radius * MaxScaleComponent(boundsWorld) * (skinned ? 2.0f : 1.0f);
+                const LightKey lights = SelectLights(scene, center, radius);
+
                 RenderItem item;
                 item.Object = object.get();
                 item.MeshResource = modelMesh.Gpu.get();
@@ -593,7 +616,11 @@ void Renderer::Impl::UpdateObjectConstants(const RenderItem& item, std::uint32_t
     ID3D11DeviceContext* context = m_graphics->Context();
     ObjectConstants constants{};
     const bool skinned = item.SkinIndex >= 0;
-    const int boneCount = skinned ? item.Object->SkinJointCount(item.SkinIndex) : 0;
+    const int jointCount = skinned ? item.Object->SkinJointCount(item.SkinIndex) : 0;
+    // Model loaders reject larger skins. Clamp once more at the upload boundary
+    // so a manually constructed model can never advertise indices beyond Bones[].
+    const int boneCount = static_cast<int>(SkinPaletteSize(
+        jointCount > 0 ? static_cast<std::size_t>(jointCount) : 0u));
     constants.ObjectInfo = {skinned ? 1.0f : 0.0f, static_cast<float>(boneCount),
         static_cast<float>(instanceCount), 0.0f};
 
@@ -614,8 +641,7 @@ void Renderer::Impl::UpdateObjectConstants(const RenderItem& item, std::uint32_t
 
     if (skinned) {
         BoneConstants bones{};
-        const int paletteSize = std::min(boneCount, 64);
-        for (int joint = 0; joint < paletteSize; ++joint) {
+        for (int joint = 0; joint < boneCount; ++joint) {
             bones.Bones[joint] = item.Object->SkinMatrix(item.SkinIndex, joint, m_alpha);
         }
         UpdateConstantBuffer(context, m_boneCB.Get(), bones);
@@ -633,7 +659,8 @@ void Renderer::Impl::UpdateMaterialConstants(const Material& material) {
     context->PSSetConstantBuffers(3, 1, &buffer);
 }
 
-void Renderer::Impl::BindMaterialTextures(const Material& material, bool shadowPass) {
+void Renderer::Impl::BindMaterialTextures(const Material& material, bool shadowPass,
+    bool shadowsEnabled) {
     ID3D11DeviceContext* context = m_graphics->Context();
     ID3D11ShaderResourceView* views[4] = {
         (material.AlbedoTexture ? material.AlbedoTexture : m_defaultAlbedo)->View(),
@@ -642,10 +669,8 @@ void Renderer::Impl::BindMaterialTextures(const Material& material, bool shadowP
         (material.EmissiveTexture ? material.EmissiveTexture : m_defaultEmissive)->View()
     };
     context->PSSetShaderResources(0, 4, views);
-    if (!shadowPass) {
-        ID3D11ShaderResourceView* shadow = m_shadowSRV.Get();
-        context->PSSetShaderResources(4, 1, &shadow);
-    }
+    ID3D11ShaderResourceView* shadow = !shadowPass && shadowsEnabled ? m_shadowSRV.Get() : nullptr;
+    context->PSSetShaderResources(4, 1, &shadow);
 }
 
 void Renderer::Impl::DrawBatches(const std::vector<RenderItem>& items,
@@ -666,7 +691,7 @@ void Renderer::Impl::DrawBatches(const std::vector<RenderItem>& items,
 
         UpdateObjectConstants(item, batch.InstanceCount, scene, shadowPass);
         UpdateMaterialConstants(*item.MaterialResource);
-        BindMaterialTextures(*item.MaterialResource, shadowPass);
+        BindMaterialTextures(*item.MaterialResource, shadowPass, scene.Sun.CastsShadow);
 
         ID3D11RasterizerState* rasterizer = nullptr;
         if (shadowPass) {
@@ -679,6 +704,48 @@ void Renderer::Impl::DrawBatches(const std::vector<RenderItem>& items,
         ++m_stats.DrawCalls;
         m_stats.Instances += batch.InstanceCount;
     }
+}
+
+void Renderer::Impl::DrawSkybox(const Scene& scene, const Camera& camera) {
+    if (!scene.SkyboxEnabled) return;
+    Mat4 inverseViewProjection;
+    if (!TryInverse(camera.ViewProjection(), inverseViewProjection)) {
+        Log::Warn("Skybox skipped because the camera view-projection is not invertible");
+        return;
+    }
+
+    std::shared_ptr<Texture> panorama;
+    if (!scene.SkyboxPath.empty()) {
+        panorama = m_resources->LoadTexture(scene.SkyboxPath, true);
+        if (!panorama) Log::Warn("Skybox texture could not be loaded; using the procedural sky");
+    }
+    SkyboxConstants constants{};
+    constants.InverseViewProjection = inverseViewProjection;
+    constants.CameraPosition = {camera.Position, 1.0f};
+    constants.SkyColor = {scene.SkyColor, 1.0f};
+    constants.GroundColor = {scene.GroundColor, 1.0f};
+    constants.Params = {Radians(scene.SkyboxRotationDegrees), scene.SkyboxIntensity,
+        panorama ? 1.0f : 0.0f, 0.0f};
+
+    ID3D11DeviceContext* context = m_graphics->Context();
+    UpdateConstantBuffer(context, m_skyboxCB.Get(), constants);
+    ClearShaderResources();
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_skyboxVS->Bind(context);
+    m_skyboxPS->Bind(context);
+    context->RSSetState(m_rasterNone.Get());
+    context->OMSetBlendState(m_blendOpaque.Get(), nullptr, 0xffffffff);
+    context->OMSetDepthStencilState(m_depthRead.Get(), 0);
+    ID3D11Buffer* buffer = m_skyboxCB.Get();
+    context->VSSetConstantBuffers(0, 1, &buffer);
+    context->PSSetConstantBuffers(0, 1, &buffer);
+    ID3D11SamplerState* sampler = m_linearWrap.Get();
+    context->PSSetSamplers(0, 1, &sampler);
+    ID3D11ShaderResourceView* view = (panorama ? panorama : m_defaultAlbedo)->View();
+    context->PSSetShaderResources(0, 1, &view);
+    context->Draw(3, 0);
+    ++m_stats.DrawCalls;
 }
 
 RenderStats Renderer::Impl::Render(Scene& scene, const Camera& camera, float alpha, float timeSeconds) {
@@ -757,6 +824,7 @@ RenderStats Renderer::Impl::Render(Scene& scene, const Camera& camera, float alp
     context->ClearRenderTargetView(m_sceneRTV.Get(), clearColor);
     context->ClearDepthStencilView(m_sceneDSV.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
     SetViewport(m_width, m_height);
+    DrawSkybox(scene, camera);
     context->IASetInputLayout(m_pbrVS->InputLayout());
     m_pbrVS->Bind(context);
     m_pbrPS->Bind(context);
@@ -828,6 +896,28 @@ RenderStats Renderer::Impl::Render(Scene& scene, const Camera& camera, float alp
     return m_stats;
 }
 
+void Renderer::Impl::PresentToBackBuffer() {
+    if (!m_graphics || !m_outputSRV) return;
+    ID3D11DeviceContext* context = m_graphics->Context();
+    ID3D11RenderTargetView* backBuffer = m_graphics->BackBuffer();
+    context->OMSetRenderTargets(1, &backBuffer, nullptr);
+    SetViewport(m_graphics->Width(), m_graphics->Height());
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_postVS->Bind(context);
+    m_presentPS->Bind(context);
+    context->RSSetState(m_rasterNone.Get());
+    context->OMSetBlendState(m_blendOpaque.Get(), nullptr, 0xffffffff);
+    context->OMSetDepthStencilState(m_depthDisabled.Get(), 0);
+    ID3D11SamplerState* sampler = m_linearClamp.Get();
+    context->PSSetSamplers(0, 1, &sampler);
+    ClearShaderResources();
+    ID3D11ShaderResourceView* output = m_outputSRV.Get();
+    context->PSSetShaderResources(0, 1, &output);
+    context->Draw(3, 0);
+    ClearShaderResources();
+}
+
 Renderer::Renderer() : m_impl(std::make_unique<Impl>()) {
 }
 
@@ -843,6 +933,10 @@ void Renderer::Resize(std::uint32_t width, std::uint32_t height) {
 
 RenderStats Renderer::Render(Scene& scene, const Camera& camera, float interpolationAlpha, float timeSeconds) {
     return m_impl->Render(scene, camera, interpolationAlpha, timeSeconds);
+}
+
+void Renderer::PresentToBackBuffer() {
+    m_impl->PresentToBackBuffer();
 }
 
 ID3D11ShaderResourceView* Renderer::Output() const {

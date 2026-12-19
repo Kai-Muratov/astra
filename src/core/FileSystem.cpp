@@ -1,8 +1,10 @@
 #include "core/FileSystem.h"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -13,6 +15,54 @@
 #endif
 
 namespace astra {
+
+std::filesystem::path NormalizedAbsolutePath(const std::filesystem::path& path) {
+    return std::filesystem::absolute(path).lexically_normal();
+}
+
+std::string PathCacheKey(const std::filesystem::path& path) {
+    return NormalizedAbsolutePath(path).generic_string();
+}
+
+namespace {
+std::filesystem::path g_assetRootOverride;
+
+bool IsWithinRoot(const std::filesystem::path& root, const std::filesystem::path& path) {
+    const std::filesystem::path relative = path.lexically_relative(root);
+    if (relative.empty() || relative.is_absolute()) return false;
+    const std::string text = relative.generic_string();
+    return text != ".." && text.rfind("../", 0) != 0;
+}
+
+std::filesystem::path IsolatedCandidate(const std::filesystem::path& path) {
+    const std::filesystem::path root = NormalizedAbsolutePath(g_assetRootOverride);
+    const std::filesystem::path candidate = path.is_absolute()
+        ? path.lexically_normal() : (root / path).lexically_normal();
+    if (!IsWithinRoot(root, candidate)) {
+        throw std::runtime_error("Game asset path escapes the deployed root: " + path.string());
+    }
+    // Lexical containment is insufficient when a deployed subdirectory is a
+    // symlink. Resolve the existing prefix (weakly_canonical also handles a
+    // missing final asset) and enforce the same boundary on the real target.
+    std::error_code code;
+    const std::filesystem::path canonicalRoot = std::filesystem::weakly_canonical(root, code);
+    if (code) {
+        throw std::runtime_error("Could not resolve the deployed asset root '" +
+            root.string() + "': " + code.message());
+    }
+    code.clear();
+    const std::filesystem::path canonicalCandidate = std::filesystem::weakly_canonical(candidate, code);
+    if (code) {
+        throw std::runtime_error("Could not resolve game asset path '" + candidate.string() +
+            "': " + code.message());
+    }
+    if (!IsWithinRoot(canonicalRoot, canonicalCandidate)) {
+        throw std::runtime_error("Game asset path escapes the deployed root through a symbolic link: " +
+            path.string());
+    }
+    return candidate;
+}
+}
 
 std::filesystem::path ExecutableDirectory() {
 #ifdef _WIN32
@@ -26,24 +76,65 @@ std::filesystem::path ExecutableDirectory() {
     return std::filesystem::current_path();
 }
 
+void SetAssetRootOverride(const std::filesystem::path& root) {
+    g_assetRootOverride = root.empty() ? std::filesystem::path{} : NormalizedAbsolutePath(root);
+}
+
+std::filesystem::path GameAssetRoot(const std::filesystem::path& scenePath,
+    const std::filesystem::path& executableDirectory) {
+    const std::filesystem::path scene = NormalizedAbsolutePath(scenePath);
+    const std::filesystem::path executable = NormalizedAbsolutePath(executableDirectory);
+    if (IsWithinRoot(executable, scene)) return executable;
+
+    // Editor scenes commonly live in <project>/scenes while their serialized
+    // dependencies remain <project>/assets, <project>/scripts, etc. Walk only
+    // the scene's own ancestors; never consult cwd or ASTRA_SOURCE_DIR here.
+    for (std::filesystem::path current = scene.parent_path(); !current.empty();
+        current = current.parent_path()) {
+        std::error_code code;
+        const bool hasAssets = std::filesystem::is_directory(current / "assets", code) && !code;
+        code.clear();
+        const bool hasScripts = std::filesystem::is_directory(current / "scripts", code) && !code;
+        code.clear();
+        const bool hasProjectFile = std::filesystem::is_regular_file(current / "CMakeLists.txt", code) && !code;
+        if (hasAssets || hasScripts || hasProjectFile) return current;
+        const std::filesystem::path parent = current.parent_path();
+        if (parent == current) break;
+    }
+    return scene.parent_path();
+}
+
+std::vector<std::filesystem::path> ProjectSearchRoots() {
+    if (!g_assetRootOverride.empty()) return {g_assetRootOverride};
+    std::vector<std::filesystem::path> roots = {
+        ExecutableDirectory(), std::filesystem::current_path(), std::filesystem::path(ASTRA_SOURCE_DIR)};
+    std::vector<std::filesystem::path> unique;
+    for (const auto& root : roots) {
+        if (root.empty()) continue;
+        const std::filesystem::path normalized = root.lexically_normal();
+        if (std::find(unique.begin(), unique.end(), normalized) == unique.end()) {
+            unique.push_back(normalized);
+        }
+    }
+    return unique;
+}
+
 std::filesystem::path LocateAsset(const std::filesystem::path& relativePath) {
-    const std::filesystem::path executablePath = ExecutableDirectory() / relativePath;
-    if (std::filesystem::exists(executablePath)) {
-        return executablePath;
+    if (!g_assetRootOverride.empty()) {
+        const std::filesystem::path candidate = IsolatedCandidate(relativePath);
+        // Return the expected deployed location even when missing so errors
+        // identify the asset that must be added to the export.
+        return candidate;
     }
 
-    const std::filesystem::path currentPath = std::filesystem::current_path() / relativePath;
-    if (std::filesystem::exists(currentPath)) {
-        return currentPath;
-    }
-
-    const std::filesystem::path sourcePath = std::filesystem::path(ASTRA_SOURCE_DIR) / relativePath;
-    if (std::filesystem::exists(sourcePath)) {
-        return sourcePath;
+    const std::vector<std::filesystem::path> roots = ProjectSearchRoots();
+    for (const auto& root : roots) {
+        const std::filesystem::path candidate = root / relativePath;
+        if (std::filesystem::exists(candidate)) return candidate;
     }
 
     // Return the expected deployed location to make the resulting error useful.
-    return executablePath;
+    return ExecutableDirectory() / relativePath;
 }
 
 std::string ReadTextFile(const std::filesystem::path& path) {

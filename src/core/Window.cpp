@@ -142,19 +142,23 @@ LRESULT Window::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     case WM_LBUTTONUP:
         m_input.OnMouseButton(0, false);
-        ReleaseCapture();
+        if (!m_input.IsMouseDown(1) && !m_input.IsMouseDown(2)) ReleaseCapture();
         return 0;
     case WM_RBUTTONDOWN:
         m_input.OnMouseButton(1, true);
+        SetCapture(m_handle);
         return 0;
     case WM_RBUTTONUP:
         m_input.OnMouseButton(1, false);
+        if (!m_input.IsMouseDown(0) && !m_input.IsMouseDown(2)) ReleaseCapture();
         return 0;
     case WM_MBUTTONDOWN:
         m_input.OnMouseButton(2, true);
+        SetCapture(m_handle);
         return 0;
     case WM_MBUTTONUP:
         m_input.OnMouseButton(2, false);
+        if (!m_input.IsMouseDown(0) && !m_input.IsMouseDown(1)) ReleaseCapture();
         return 0;
     case WM_MOUSEWHEEL:
         m_input.OnMouseWheel(GET_WHEEL_DELTA_WPARAM(wParam));

@@ -69,7 +69,7 @@ float3 EvaluateLight(float3 albedo, float metallic, float roughness, float3 f0,
 }
 
 float CalculateShadow(float4 shadowPosition, float3 normal, float3 lightDirection) {
-    if (shadowPosition.w <= 0.0f) {
+    if (ShadowParams.x < 0.5f || shadowPosition.w <= 0.0f) {
         return 1.0f;
     }
     const float3 projected = shadowPosition.xyz / shadowPosition.w;

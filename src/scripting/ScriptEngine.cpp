@@ -67,17 +67,17 @@ void ScriptEngine::Shutdown() {
     m_objects.clear();
 }
 
+bool ScriptEngine::Reset() {
+    Shutdown();
+    m_keyboardInputEnabled = true;
+    m_mouseInputEnabled = true;
+    return Initialize();
+}
+
 void ScriptEngine::SetInputEnabled(bool keyboardEnabled, bool mouseEnabled) {
-    if (m_input && m_keyboardInputEnabled != keyboardEnabled) {
-        // Clear stale held keys on both edges, but retain a press latched in
-        // the current frame when entering the viewport.
-        m_input->ResetKeyboard(keyboardEnabled);
-    }
-    if (m_input && m_mouseInputEnabled != mouseEnabled) {
-        // Viewport mouse ownership already rejects buttons dragged from UI;
-        // preserve a fresh Scene click so the first drag is not swallowed.
-        m_input->ResetMouse(mouseEnabled);
-    }
+    // These flags gate only Lua reads. Do not reset the shared Win32 Input:
+    // the Scene camera uses the same held buttons/keys, and clearing them here
+    // made RMB/WASD stop after the first editor frame.
     m_keyboardInputEnabled = keyboardEnabled;
     m_mouseInputEnabled = mouseEnabled;
 }

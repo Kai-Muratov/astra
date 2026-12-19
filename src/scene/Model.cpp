@@ -3,6 +3,7 @@
 #include <array>
 
 #include "graphics/ResourceManager.h"
+#include "scene/Material.h"
 
 namespace astra {
 namespace {
@@ -25,18 +26,6 @@ std::shared_ptr<Model> CreateProcedural(ResourceManager& resources,
 }
 
 } // namespace
-
-int Model::FindAnimation(const std::string& name) const {
-    if (name.empty()) {
-        return Animations.empty() ? -1 : 0;
-    }
-    for (std::size_t index = 0; index < Animations.size(); ++index) {
-        if (Animations[index].Name == name) {
-            return static_cast<int>(index);
-        }
-    }
-    return -1;
-}
 
 std::shared_ptr<Model> Model::CreateCube(ResourceManager& resources,
     const std::shared_ptr<Material>& material) {

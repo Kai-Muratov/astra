@@ -9,7 +9,10 @@ namespace astra {
 
 class AudioSystem;
 class Graphics;
+class MaterialSystem;
+class ModelLoader;
 class Renderer;
+class ResourceManager;
 struct Scene;
 class ScriptEngine;
 class Window;
@@ -26,6 +29,8 @@ public:
         Scene& scene, AudioSystem& audio, ScriptEngine& scripts,
         const Camera& initialCamera);
     void Shutdown();
+    void SetSceneServices(ResourceManager& resources, ModelLoader& modelLoader,
+        MaterialSystem& materials);
 
     void NewFrame(float deltaTime);
     void Build();
@@ -33,6 +38,7 @@ public:
 
     bool IsPlaying() const;
     bool ConsumeStartRequest();
+    bool ConsumeSceneResetRequest();
     Camera& ActiveCamera();
     const Camera& ActiveCamera() const;
     void RequestedViewportSize(std::uint32_t& width, std::uint32_t& height) const;

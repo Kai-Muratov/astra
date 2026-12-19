@@ -40,6 +40,7 @@ struct BoundingSphere {
 struct PrimitiveData {
     std::vector<std::uint32_t> Indices;
     std::uint32_t MaterialIndex = 0;
+    bool HasSkinning = false;
 };
 
 struct MeshData {
@@ -52,6 +53,7 @@ struct Primitive {
     ComPtr<ID3D11Buffer> IndexBuffer;
     std::uint32_t IndexCount = 0;
     std::uint32_t MaterialIndex = 0;
+    bool HasSkinning = false;
 };
 
 class Mesh {

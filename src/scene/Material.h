@@ -33,6 +33,12 @@ struct Material {
     std::shared_ptr<Texture> NormalTexture;
     std::shared_ptr<Texture> OrmTexture;
     std::shared_ptr<Texture> EmissiveTexture;
+    // Project-relative/absolute sources used by scene save and game export.
+    // Embedded images have an empty path and remain inside their model file.
+    std::filesystem::path AlbedoSource;
+    std::filesystem::path NormalSource;
+    std::filesystem::path OrmSource;
+    std::filesystem::path EmissiveSource;
 
     struct Constants {
         Vec4 BaseColor;

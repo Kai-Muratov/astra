@@ -44,13 +44,7 @@ void SceneObject::Update(float deltaTime) {
         return;
     }
     const AnimationClip& clip = m_model->Animations[m_activeAnimation];
-    m_animationTime += deltaTime;
-    if (clip.Duration > kEpsilon) {
-        m_animationTime = std::fmod(m_animationTime, clip.Duration);
-        if (m_animationTime < 0.0f) m_animationTime += clip.Duration;
-    } else {
-        m_animationTime = 0.0f;
-    }
+    m_animationTime = WrapAnimationTime(m_animationTime + deltaTime, clip.Duration);
     Rebuild();
 }
 
@@ -60,11 +54,14 @@ void SceneObject::Rotate(const Vec3& axis, float degrees) {
 }
 
 bool SceneObject::PlayAnimation(const std::string& name) {
-    const int animation = m_model->FindAnimation(name);
-    if (animation < 0) {
+    return PlayAnimationAt(m_model->FindAnimation(name));
+}
+
+bool SceneObject::PlayAnimationAt(int index) {
+    if (index < 0 || index >= static_cast<int>(m_model->Animations.size())) {
         return false;
     }
-    m_activeAnimation = animation;
+    m_activeAnimation = index;
     m_animationTime = 0.0f;
     Rebuild();
     return true;
@@ -77,6 +74,15 @@ bool SceneObject::HasAnimation(const std::string& name) const {
 void SceneObject::StopAnimation() {
     m_activeAnimation = -1;
     m_animationTime = 0.0f;
+    Rebuild();
+}
+
+void SceneObject::SetAnimationTime(float time) {
+    if (m_activeAnimation < 0 || m_activeAnimation >= static_cast<int>(m_model->Animations.size())) {
+        return;
+    }
+    const float duration = m_model->Animations[m_activeAnimation].Duration;
+    m_animationTime = ClampAnimationTime(time, duration);
     Rebuild();
 }
 

@@ -55,14 +55,15 @@ Material::Constants Material::MakeConstants() const {
 }
 
 std::shared_ptr<Material> MaterialSystem::Load(const std::filesystem::path& path) {
-    const std::string key = path.lexically_normal().string();
+    const std::filesystem::path absolutePath = NormalizedAbsolutePath(path);
+    const std::string key = PathCacheKey(path);
     if (const auto found = m_cache.find(key); found != m_cache.end()) {
         if (auto existing = found->second.lock()) {
             return existing;
         }
     }
 
-    std::ifstream stream(path);
+    std::ifstream stream(absolutePath);
     if (!stream) {
         Log::Error("Cannot open material: " + path.string());
         return nullptr;
@@ -149,22 +150,24 @@ std::shared_ptr<Material> MaterialSystem::Load(const std::filesystem::path& path
         material->DoubleSided = flag == "true" || flag == "1" || flag == "yes";
     }
 
-    auto loadTexture = [&](const char* key, bool srgb) -> std::shared_ptr<Texture> {
+    auto loadTexture = [&](const char* key, bool srgb,
+        std::filesystem::path& sourcePath) -> std::shared_ptr<Texture> {
         const std::string* value = get(key);
         if (!value || value->empty()) return nullptr;
         std::filesystem::path texturePath = *value;
         if (texturePath.is_relative()) {
-            const std::filesystem::path besideMaterial = path.parent_path() / texturePath;
+            const std::filesystem::path besideMaterial = absolutePath.parent_path() / texturePath;
             texturePath = std::filesystem::exists(besideMaterial) ? besideMaterial : LocateAsset(texturePath);
         }
+        sourcePath = texturePath;
         auto texture = m_resources.LoadTexture(texturePath, srgb);
         if (!texture) Log::Warn("Material '" + material->Name + "' will use a default texture for " + key);
         return texture;
     };
-    material->AlbedoTexture = loadTexture("albedotexture", true);
-    material->NormalTexture = loadTexture("normaltexture", false);
-    material->OrmTexture = loadTexture("ormtexture", false);
-    material->EmissiveTexture = loadTexture("emissivetexture", true);
+    material->AlbedoTexture = loadTexture("albedotexture", true, material->AlbedoSource);
+    material->NormalTexture = loadTexture("normaltexture", false, material->NormalSource);
+    material->OrmTexture = loadTexture("ormtexture", false, material->OrmSource);
+    material->EmissiveTexture = loadTexture("emissivetexture", true, material->EmissiveSource);
 
     m_cache[key] = material;
     return material;

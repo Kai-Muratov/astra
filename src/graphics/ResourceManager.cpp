@@ -1,17 +1,18 @@
 #include "graphics/ResourceManager.h"
 
+#include "core/FileSystem.h"
 #include "core/Log.h"
 
 namespace astra {
 namespace {
 
 std::string TextureKey(const std::filesystem::path& path, bool srgb) {
-    return path.lexically_normal().string() + (srgb ? "|srgb" : "|linear");
+    return PathCacheKey(path) + (srgb ? "|srgb" : "|linear");
 }
 
 std::string ShaderKey(const std::filesystem::path& path, const std::string& entryPoint,
     ShaderStage stage, const std::vector<D3D11_INPUT_ELEMENT_DESC>& layout) {
-    std::string key = path.lexically_normal().string() + "|" + entryPoint + "|" +
+    std::string key = PathCacheKey(path) + "|" + entryPoint + "|" +
         (stage == ShaderStage::Vertex ? "vs" : "ps");
     for (const D3D11_INPUT_ELEMENT_DESC& element : layout) {
         key += "|" + std::string(element.SemanticName ? element.SemanticName : "") +
@@ -31,7 +32,8 @@ ResourceManager::ResourceManager(Graphics& graphics) : m_graphics(graphics) {
 }
 
 std::shared_ptr<Texture> ResourceManager::LoadTexture(const std::filesystem::path& path, bool srgb) {
-    const std::string key = TextureKey(path, srgb);
+    const std::filesystem::path absolutePath = NormalizedAbsolutePath(path);
+    const std::string key = TextureKey(absolutePath, srgb);
     if (const auto found = m_textures.find(key); found != m_textures.end()) {
         if (auto existing = found->second.lock()) {
             return existing;
@@ -39,7 +41,7 @@ std::shared_ptr<Texture> ResourceManager::LoadTexture(const std::filesystem::pat
     }
 
     auto texture = std::make_shared<Texture>();
-    if (!texture->LoadFromFile(m_graphics, path, srgb)) {
+    if (!texture->LoadFromFile(m_graphics, absolutePath, srgb)) {
         return nullptr;
     }
     TrackTexture(texture);
@@ -101,7 +103,8 @@ std::shared_ptr<Texture> ResourceManager::CreateRGBATexture(const std::string& c
 std::shared_ptr<Shader> ResourceManager::LoadShader(const std::filesystem::path& path,
     const std::string& entryPoint, ShaderStage stage,
     const std::vector<D3D11_INPUT_ELEMENT_DESC>& inputLayout) {
-    const std::string key = ShaderKey(path, entryPoint, stage, inputLayout);
+    const std::filesystem::path absolutePath = NormalizedAbsolutePath(path);
+    const std::string key = ShaderKey(absolutePath, entryPoint, stage, inputLayout);
     if (const auto found = m_shaders.find(key); found != m_shaders.end()) {
         if (auto existing = found->second.lock()) {
             return existing;
@@ -109,7 +112,7 @@ std::shared_ptr<Shader> ResourceManager::LoadShader(const std::filesystem::path&
     }
 
     auto shader = std::make_shared<Shader>();
-    shader->Compile(m_graphics, path, entryPoint, stage, inputLayout);
+    shader->Compile(m_graphics, absolutePath, entryPoint, stage, inputLayout);
     m_shaders[key] = shader;
     return shader;
 }

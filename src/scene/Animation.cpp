@@ -5,6 +5,22 @@
 
 namespace astra {
 
+float WrapAnimationTime(float time, float duration) {
+    if (!std::isfinite(time) || !std::isfinite(duration) || duration <= kEpsilon) {
+        return 0.0f;
+    }
+    float wrapped = std::fmod(time, duration);
+    if (wrapped < 0.0f) wrapped += duration;
+    return wrapped;
+}
+
+float ClampAnimationTime(float time, float duration) {
+    if (!std::isfinite(time) || !std::isfinite(duration) || duration <= kEpsilon) {
+        return 0.0f;
+    }
+    return std::clamp(time, 0.0f, duration);
+}
+
 std::vector<float> SampleAnimationChannel(const AnimationChannel& channel, float time) {
     const std::size_t components = channel.ComponentCount();
     std::vector<float> result(components, 0.0f);
