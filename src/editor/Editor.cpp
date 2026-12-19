@@ -759,6 +759,7 @@ struct Editor::Impl {
         object->SetTint(source->Tint());
         object->Visible = source->Visible;
         object->CastsShadow = source->CastsShadow;
+        object->Physics = source->Physics;
         object->SourcePath = source->SourcePath;
         object->PrimitiveKind = source->PrimitiveKind;
         ActiveScene->AddObject(object);

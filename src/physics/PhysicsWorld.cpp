@@ -351,4 +351,12 @@ bool PhysicsWorld::GetVelocity(PhysicsBodyHandle handle, Vec3& linear, Vec3& ang
     return true;
 }
 
+void PhysicsWorld::WakeAll() {
+    JPH::BodyIDVector ids;
+    m_impl->m_system->GetBodies(ids);
+    if (!ids.empty()) {
+        m_impl->m_system->GetBodyInterface().ActivateBodies(ids.data(), static_cast<int>(ids.size()));
+    }
+}
+
 } // namespace astra

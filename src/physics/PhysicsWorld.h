@@ -71,6 +71,9 @@ public:
     bool GetTransform(PhysicsBodyHandle handle, Vec3& position, Quat& rotation) const;
     bool SetTransform(PhysicsBodyHandle handle, const Vec3& position, const Quat& rotation);
     bool GetVelocity(PhysicsBodyHandle handle, Vec3& linear, Vec3& angular) const;
+    // Wakes every non-static body after external collider/transform edits so
+    // sleeping objects respond to removed or moved support.
+    void WakeAll();
 
 private:
     struct Impl;

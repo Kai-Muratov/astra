@@ -134,6 +134,14 @@ function(astra_add_portable_tests)
     target_link_libraries(astra_physics_world_tests PRIVATE astra_physics)
     add_test(NAME astra_physics_world_tests COMMAND astra_physics_world_tests)
 
+    add_executable(astra_scene_physics_runtime_tests
+        tests/ScenePhysicsRuntimeTests.cpp
+        src/scene/Scene.cpp
+        src/scene/Animation.cpp
+    )
+    target_link_libraries(astra_scene_physics_runtime_tests PRIVATE astra_physics)
+    add_test(NAME astra_scene_physics_runtime_tests COMMAND astra_scene_physics_runtime_tests)
+
     add_executable(astra_game_exporter_tests
         tests/GameExporterTests.cpp
         src/editor/GameExporter.cpp
@@ -230,7 +238,10 @@ FetchContent_Declare(joltphysics
 )
 FetchContent_MakeAvailable(joltphysics)
 
-add_library(astra_physics STATIC src/physics/PhysicsWorld.cpp)
+add_library(astra_physics STATIC
+    src/physics/PhysicsWorld.cpp
+    src/physics/ScenePhysicsRuntime.cpp
+)
 target_link_libraries(astra_physics PUBLIC astra_math PRIVATE Jolt::Jolt)
 target_compile_features(astra_physics PUBLIC cxx_std_17)
 
@@ -414,7 +425,7 @@ target_compile_definitions(astra PRIVATE
     _CRT_SECURE_NO_WARNINGS
     ASTRA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
-target_link_libraries(astra PRIVATE lua astra_imgui astra_asset_import ${ASTRA_DIRECTX_LIBRARIES} comdlg32 ole32)
+target_link_libraries(astra PRIVATE lua astra_imgui astra_asset_import astra_physics ${ASTRA_DIRECTX_LIBRARIES} comdlg32 ole32)
 
 if(MSVC)
     # Keep C++17 and source encoding explicit with both v143 and v145 (VS 2026).

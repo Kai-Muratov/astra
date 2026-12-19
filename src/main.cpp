@@ -21,6 +21,7 @@
 #include "graphics/Graphics.h"
 #include "graphics/Renderer.h"
 #include "graphics/ResourceManager.h"
+#include "physics/ScenePhysicsRuntime.h"
 #include "scene/Material.h"
 #include "scene/Model.h"
 #include "scene/Scene.h"
@@ -89,6 +90,17 @@ struct LogSession {
     ~LogSession() { astra::Log::Shutdown(); }
 };
 
+void StepScenePhysics(astra::ScenePhysicsRuntime& physics, astra::Scene& scene,
+    float deltaSeconds, std::string& lastError) {
+    std::string error;
+    if (!physics.Step(scene, deltaSeconds, error)) {
+        if (error != lastError) astra::Log::Error("Physics: " + error);
+        lastError = error;
+    } else {
+        lastError.clear();
+    }
+}
+
 int RunGame(const Options& options) {
     using namespace astra;
     if (options.ScenePath.empty()) throw std::runtime_error("Game mode requires a scene path");
@@ -141,6 +153,13 @@ int RunGame(const Options& options) {
     }
     scripts.OnStart();
 
+    ScenePhysicsRuntime physics;
+    physics.SetPlaying(true);
+    if (!physics.Step(scene, 0.0f, error)) {
+        throw std::runtime_error("Could not initialize scene physics: " + error);
+    }
+    std::string lastPhysicsError;
+
     constexpr double kFixedDelta = 1.0 / 60.0;
     double accumulator = 0.0;
     Timer timer;
@@ -169,6 +188,7 @@ int RunGame(const Options& options) {
             scene.BeginStep();
             scripts.OnUpdate(static_cast<float>(kFixedDelta));
             scene.Update(static_cast<float>(kFixedDelta));
+            StepScenePhysics(physics, scene, static_cast<float>(kFixedDelta), lastPhysicsError);
             window.GetInput().EndLogicalStep();
             accumulator -= kFixedDelta;
             ++steps;
@@ -336,6 +356,8 @@ int main(int argc, char** argv) {
         bool wasPlaying = editor.IsPlaying();
         astra::Timer timer;
         timer.Reset();
+        astra::ScenePhysicsRuntime physics;
+        std::string lastPhysicsError;
 
         while (window.IsRunning()) {
             double frameDelta = timer.Tick();
@@ -359,11 +381,14 @@ int main(int argc, char** argv) {
             editor.NewFrame(static_cast<float>(frameDelta));
             editor.Build();
             if (editor.ConsumeSceneResetRequest()) {
+                physics.Reset();
+                lastPhysicsError.clear();
                 simulationStarted = false;
                 accumulator = 0.0;
                 window.GetInput().EndLogicalStep();
             }
             const bool playing = editor.IsPlaying();
+            physics.SetPlaying(playing);
             if (playing != wasPlaying) {
                 audio.SetSimulationPaused(!playing);
                 wasPlaying = playing;
@@ -380,6 +405,7 @@ int main(int argc, char** argv) {
                     scene.BeginStep();
                     scripts.OnUpdate(static_cast<float>(kFixedDelta));
                     scene.Update(static_cast<float>(kFixedDelta));
+                    StepScenePhysics(physics, scene, static_cast<float>(kFixedDelta), lastPhysicsError);
                     window.GetInput().EndLogicalStep();
                     accumulator -= kFixedDelta;
                     ++steps;
