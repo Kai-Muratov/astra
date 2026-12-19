@@ -128,6 +128,12 @@ function(astra_add_portable_tests)
     target_link_libraries(astra_scene_runtime_tests PRIVATE astra_math)
     add_test(NAME astra_scene_runtime_tests COMMAND astra_scene_runtime_tests)
 
+    add_executable(astra_physics_world_tests
+        tests/PhysicsWorldTests.cpp
+    )
+    target_link_libraries(astra_physics_world_tests PRIVATE astra_physics)
+    add_test(NAME astra_physics_world_tests COMMAND astra_physics_world_tests)
+
     add_executable(astra_game_exporter_tests
         tests/GameExporterTests.cpp
         src/editor/GameExporter.cpp
@@ -184,6 +190,49 @@ if(WIN32 AND NOT MSVC AND TARGET assimp)
         endif()
     endforeach()
 endif()
+
+# Jolt is pinned by commit and archive hash. Keep its samples, install rules,
+# GPU compute backends, LTO and optional x86 ISA extensions out of Astra builds;
+# the wrapper uses the portable SSE2/CPU path and the same C/C++ runtime as Astra.
+set(JPH_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
+# Astra consumers use RTTI (and UBSan's vptr check requires it), so Jolt must
+# expose matching typeinfo instead of using its default -fno-rtti build.
+set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
+set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DISTRIBUTION OFF CACHE BOOL "" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(PROFILER_IN_DISTRIBUTION OFF CACHE BOOL "" FORCE)
+set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)
+set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
+set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
+set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+set(USE_SSE4_1 OFF CACHE BOOL "" FORCE)
+set(USE_SSE4_2 OFF CACHE BOOL "" FORCE)
+set(USE_AVX OFF CACHE BOOL "" FORCE)
+set(USE_AVX2 OFF CACHE BOOL "" FORCE)
+set(USE_AVX512 OFF CACHE BOOL "" FORCE)
+set(USE_LZCNT OFF CACHE BOOL "" FORCE)
+set(USE_TZCNT OFF CACHE BOOL "" FORCE)
+set(USE_F16C OFF CACHE BOOL "" FORCE)
+set(USE_FMADD OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(joltphysics
+    URL https://codeload.github.com/jrouwe/JoltPhysics/tar.gz/cf16769bb0ede9c45d57d06068ff0689e9702f5c
+    URL_HASH SHA256=4a6b3fed152fd0fa3d9a855f0e8ed06e74ecd5fa1021ae2e1fc3249c30d769bd
+    SOURCE_SUBDIR Build
+)
+FetchContent_MakeAvailable(joltphysics)
+
+add_library(astra_physics STATIC src/physics/PhysicsWorld.cpp)
+target_link_libraries(astra_physics PUBLIC astra_math PRIVATE Jolt::Jolt)
+target_compile_features(astra_physics PUBLIC cxx_std_17)
 
 add_library(astra_asset_import STATIC
     src/scene/AssetImport.cpp

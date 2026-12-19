@@ -18,6 +18,7 @@
 - PNG/JPG с генерацией mipmaps; DDS BC1/BC3/BC5 (также BC2/BC4/BC6H/BC7 для DX10 DDS) с готовой mip chain.
 - miniaudio: streaming music, decoded sound effects, 3D listener/position/attenuation и независимый asset-preview channel с Play/Pause/Stop, seek, cursor/duration и volume.
 - Lua 5.4 через чистый C API: объектные трансформации, анимация, звук, клавиатура и мышь.
+- Pinned **Jolt Physics v5.7.0**: standalone `PhysicsWorld` wrapper с static/dynamic box/sphere bodies, fixed-step simulation и generation-based handles. Scene/Play integration пока отдельный следующий шаг; сейчас wrapper проверяется независимыми portable tests.
 - Тёмный Unity-like editor на **Dear ImGui 1.92.9b docking**: Toolbar, Hierarchy, Scene/Game tabs, Inspector, **Asset Browser** и отдельная видимая **Preview** в одном OS-окне.
 - Scene render в offscreen texture/SRV; Play/Stop приостанавливает Lua, animation и effects, но не rendering/UI. Inspector редактирует transforms, materials, lights, cameras, skybox и audio.
 - Create Cube/Plane/Model, drag-and-drop placement, Duplicate/Delete, instant и animated fly-to focus по mesh bounds, versioned `.astscene` Save/Open/New с atomic save.
@@ -38,6 +39,7 @@ src/
   scene/       Camera, Frustum, Material, Model/OBJ/FBX/glTF, ProceduralSphere,
                Animation, Scene, SceneData/SceneSerializer/SceneRuntime
   audio/       miniaudio wrapper
+  physics/     Jolt Physics world/body wrapper (standalone at this revision)
   scripting/   Lua C API binding
   main.cpp     Демо-сцена и fixed/variable loop
 assets/
@@ -48,9 +50,9 @@ assets/
 scripts/       demo.lua
 tests/         Math/frustum, animation, input, audio transport, filesystem, OBJ/FBX
                import, camera, gizmo math, procedural sphere, asset catalog, script document,
-               scene runtime/serialization and export tests
+               scene runtime/serialization, Jolt PhysicsWorld and export tests
 cmake/         PE import inventory and runtime-DLL deployment
-third_party/   cgltf, stb_image, miniaudio, Dear ImGui, Assimp license
+third_party/   cgltf, stb_image, miniaudio, Dear ImGui, Assimp/Jolt licenses
 ```
 
 ## Сборка — Visual Studio 2026 18.6.0
@@ -85,7 +87,7 @@ cmake --build build-vs2022 --config Release
 .\build-vs2022\Release\astra.exe
 ```
 
-Для обеих версий Visual Studio первый configure скачивает исходники **Lua 5.4.7** и pinned **Assimp v6.0.2** через `FetchContent`; cgltf/stb/miniaudio лежат в `third_party`. Dear ImGui также vendored в `third_party/imgui` с лицензией — это явное исключение для pinned full sources, а не общее правило для новых зависимостей. CMake копирует `assets/` и `scripts/` рядом с executable. HLSL компилируется при запуске через `D3DCompileFromFile` (`vs_5_0`/`ps_5_0`), поэтому отдельный `fxc` для сборки не нужен. Нужен системный `d3dcompiler_47.dll` (обычно уже есть в поддерживаемой Windows). На другом ПК при отсутствии runtime DLL установите актуальный **x64 Microsoft Visual C++ Redistributable**.
+Для обеих версий Visual Studio первый configure скачивает исходники **Lua 5.4.7**, pinned **Assimp v6.0.2** и pinned **Jolt Physics v5.7.0** (`cf16769bb0ede9c45d57d06068ff0689e9702f5c`, SHA-256 проверяется) через `FetchContent`; cgltf/stb/miniaudio лежат в `third_party`. Dear ImGui также vendored в `third_party/imgui` с лицензией — это явное исключение для pinned full sources, а не общее правило для новых зависимостей. CMake копирует `assets/` и `scripts/` рядом с executable. HLSL компилируется при запуске через `D3DCompileFromFile` (`vs_5_0`/`ps_5_0`), поэтому отдельный `fxc` для сборки не нужен. Нужен системный `d3dcompiler_47.dll` (обычно уже есть в поддерживаемой Windows). На другом ПК при отсутствии runtime DLL установите актуальный **x64 Microsoft Visual C++ Redistributable**.
 
 ## Сборка — MinGW-w64 / Ninja (MSYS2 UCRT64)
 
@@ -253,7 +255,7 @@ Press latches переживают render frames без fixed step, поэтом
 - Skinning ограничен 64 joints на skin; более крупный rig отклоняется с ошибкой вместо out-of-bounds обращения к palette.
 - Skinned primitives не инстанцируются между разными bone palettes. Transparent objects не инстанцируются, чтобы сохранить back-to-front порядок. В mixed glTF mesh node transform сохраняется только у unskinned primitives.
 - Bounding sphere skinned mesh консервативно расширен, но экстремальная анимация может потребовать пользовательских bounds.
-- Это Forward renderer, не полноценный Forward+ с clustered light grids; нет physics engine, SSR/SSAO/TAA и tessellation.
+- Это Forward renderer, не полноценный Forward+ с clustered light grids; нет SSR/SSAO/TAA и tessellation. Jolt wrapper пока не подключен к Scene/Play, поэтому объекты ещё не симулируются в editor.
 - Базовый placement доступен через Create/drag-and-drop, numeric Inspector и world-axis Translate/Rotate gizmo; scale gizmo и undo/redo пока нет. Native mouse-feel и visual placement gizmo нужно проверить на Windows.
 - Skybox рисует background, но не заменяет полноценный prefiltered IBL/probe baking.
 - Embedded FBX texture decoding, GPU-результат новых OBJ/FBX/skybox/model/material Preview pass и interactive gizmo placement нужно проверить на реальном D3D11 device; CPU import, gizmo math и procedural-sphere fixtures не доказывают визуальную корректность или native mouse-feel.
@@ -262,8 +264,8 @@ Press latches переживают render frames без fixed step, поэтом
 
 В текущем Linux sandbox выполнено:
 
-- Fresh cross-сборка и линковка `astra.exe` для **x86_64-windows-gnu** через Zig/Clang завершила **247/247 build steps**, включая Lua, Assimp, editor, universal Preview, material sphere, transform gizmo, Script Editor, scene runtime, skybox, game export code и Windows test executables; post-build PE scan завершился с `OK`. Windows tests скомпилированы, но в Linux sandbox не запускались.
-- Fresh portable и sanitized builds завершили по **177/177 steps**. `ctest`: **15/15** portable test executables — math/frustum, animation, input, audio transport, FileSystem isolation, OBJ/FBX AssetImport, EditorCamera, ViewportMath, GizmoMath, ProceduralSphere, AssetCatalog, ScriptDocument, SceneSerializer, SceneRuntime и GameExporter. Audio tests используют real WAV и miniaudio null backend для silent load, Play/Pause/Stop/restart, pause cursor, seek, duration/volume и независимости от music/simulation pause; AssetCatalog tests проверяют one-click Preview routing, включая `.material` и отказ от standalone `.mtl`. GizmoMath tests проверяют RH projection/screen-ray round trip, ray/plane failures, screen-segment hit testing, off-axis translate, world-axis rotation composition, непрерывность через ±180° и сохранность transform при failed update. ProceduralSphere tests проверяют unit positions/normals, orthonormal tangents, UV seam/poles, index bounds, nondegenerate triangles и outward winding. ScriptDocument tests проверяют exact text/CRLF bytes, dirty baseline, Open/Reload failure preservation, NUL/size limits, atomic save и сохранность original file при failure. Остальные tests покрывают camera movement/focus/fly-to, NDC/depth/frustum order, near-plane grid clipping и thumbnail aspect fit, recursive catalog, atomic/bounds-checked scene round-trip, texture overrides, skinning transforms, deployed-root isolation и export dependency rewriting/failure cases. Та же ревизия прошла **15/15** с ASan/UBSan и leak detection. Null backend, GizmoMath, ProceduralSphere и SceneRuntime tests не создают D3D resources, не доказывают слышимый вывод на физическом device, правильный sphere shading или native gizmo mouse-feel и не заменяют native rendering/interaction validation.
+- Cross-сборка и линковка для **x86_64-windows-gnu** через Zig/Clang завершила **383/383 build steps** (136/136 Jolt + PhysicsWorld + его test, затем 247/247 остального проекта), включая `astra.exe` и Windows test executables; post-build PE scan завершился с `OK`. На этой ревизии Jolt wrapper ещё не link-уется в `astra.exe`. Windows tests скомпилированы, но в Linux sandbox не запускались.
+- Portable и sanitized builds проходят `ctest`: **16/16** test executables — math/frustum, animation, input, audio transport, FileSystem isolation, OBJ/FBX AssetImport, EditorCamera, ViewportMath, GizmoMath, ProceduralSphere, AssetCatalog, ScriptDocument, SceneSerializer, SceneRuntime, PhysicsWorld и GameExporter. Audio tests используют real WAV и miniaudio null backend для silent load, Play/Pause/Stop/restart, pause cursor, seek, duration/volume и независимости от music/simulation pause; AssetCatalog tests проверяют one-click Preview routing, включая `.material` и отказ от standalone `.mtl`. GizmoMath tests проверяют RH projection/screen-ray round trip, ray/plane failures, screen-segment hit testing, off-axis translate, world-axis rotation composition, непрерывность через ±180° и сохранность transform при failed update. PhysicsWorld tests запускают real Jolt simulation: gravity, static floor и dynamic–dynamic collision, transform/velocity readback, step validation, capacity, Clear, stale generation handles и независимость simultaneous worlds. ProceduralSphere tests проверяют unit positions/normals, orthonormal tangents, UV seam/poles, index bounds, nondegenerate triangles и outward winding. ScriptDocument tests проверяют exact text/CRLF bytes, dirty baseline, Open/Reload failure preservation, NUL/size limits, atomic save и сохранность original file при failure. Остальные tests покрывают camera movement/focus/fly-to, NDC/depth/frustum order, near-plane grid clipping и thumbnail aspect fit, recursive catalog, atomic/bounds-checked scene round-trip, texture overrides, skinning transforms, deployed-root isolation и export dependency rewriting/failure cases. Та же ревизия прошла **16/16** с ASan/UBSan и leak detection. Null backend, GizmoMath, ProceduralSphere и SceneRuntime tests не создают D3D resources, не доказывают слышимый вывод на физическом device, правильный sphere shading или native gizmo mouse-feel и не заменяют native rendering/interaction validation.
 - Все **10 текущих HLSL entry points** (`Pbr`, `Shadow`, `Post` включая `PresentPS`, `Skybox`) прошли glslang HLSL→SPIR-V compilation. Ранее также выполнялись Lua syntax/mock API test и ImGui DockBuilder smoke test. Ни static shader compilation, ни старые smoke tests **не заменяют native D3D11/D3DCompileFromFile runtime validation** текущей ревизии.
 - PE scanner запущен на реальном cross-built `astra.exe`; ранее recursive mock chain и missing-DLL fault injection проверяли `OK`/`INCOMPLETE` поведение. Текущий portable export smoke с real cross-built PE payload создал **22 файла без warnings**, а exported **scene v2** успешно прочитан обратно с двумя procedural objects. Сам Windows PE в Linux не запускался.
 - PNG signatures/dimensions и WAV format/sample ranges проверены скриптом для base assets.
