@@ -7,6 +7,14 @@
 
 namespace astra {
 
+inline Vec2 FitSizeToBox(float width, float height, float maxWidth, float maxHeight) {
+    const float safeWidth = std::max(1.0f, width);
+    const float safeHeight = std::max(1.0f, height);
+    const float scale = std::min(std::max(1.0f, maxWidth) / safeWidth,
+        std::max(1.0f, maxHeight) / safeHeight);
+    return {std::max(1.0f, safeWidth * scale), std::max(1.0f, safeHeight * scale)};
+}
+
 // Clips a world-space segment against the camera near plane. Grid lines often
 // cross the camera when the user zooms in; dropping the whole line makes most
 // of the grid disappear. The returned endpoints remain in world space so the

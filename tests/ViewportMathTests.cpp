@@ -24,6 +24,16 @@ int main() {
     using namespace astra;
     const Mat4 view = LookAtRH({0.0f, 1.0f, -5.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
 
+    Expect(Near(FitSizeToBox(400.0f, 200.0f, 100.0f, 100.0f).x, 100.0f) &&
+        Near(FitSizeToBox(400.0f, 200.0f, 100.0f, 100.0f).y, 50.0f),
+        "wide images fit a thumbnail box without distortion");
+    Expect(Near(FitSizeToBox(200.0f, 400.0f, 100.0f, 100.0f).x, 50.0f) &&
+        Near(FitSizeToBox(200.0f, 400.0f, 100.0f, 100.0f).y, 100.0f),
+        "tall images fit a thumbnail box without distortion");
+    Expect(Near(FitSizeToBox(100.0f, 100.0f, 300.0f, 200.0f).x, 200.0f) &&
+        Near(FitSizeToBox(100.0f, 100.0f, 300.0f, 200.0f).y, 200.0f),
+        "image preview can upscale while preserving aspect ratio");
+
     Vec3 start{-2.0f, 0.0f, 0.0f};
     Vec3 end{2.0f, 0.0f, 0.0f};
     Expect(ClipLineToNearPlane(view, 0.1f, start, end), "fully visible line is retained");

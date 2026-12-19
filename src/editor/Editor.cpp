@@ -16,6 +16,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "audio/AudioSystem.h"
@@ -93,6 +95,63 @@ void DrawTextureInfo(const char* label, const std::shared_ptr<Texture>& texture)
     }
 }
 
+ImVec4 AssetIconColor(AssetKind kind) {
+    switch (kind) {
+    case AssetKind::Directory: return {0.95f, 0.68f, 0.25f, 1.0f};
+    case AssetKind::Model: return {0.95f, 0.52f, 0.25f, 1.0f};
+    case AssetKind::Image: return {0.30f, 0.80f, 0.55f, 1.0f};
+    case AssetKind::Scene: return {0.35f, 0.60f, 0.95f, 1.0f};
+    case AssetKind::Script: return {0.72f, 0.50f, 0.90f, 1.0f};
+    case AssetKind::Material: return {0.90f, 0.45f, 0.65f, 1.0f};
+    case AssetKind::Audio: return {0.25f, 0.75f, 0.80f, 1.0f};
+    case AssetKind::File:
+    default: return {0.60f, 0.65f, 0.70f, 1.0f};
+    }
+}
+
+const char* AssetIconLabel(AssetKind kind) {
+    switch (kind) {
+    case AssetKind::Model: return "3D";
+    case AssetKind::Image: return "IMG";
+    case AssetKind::Scene: return "SCN";
+    case AssetKind::Script: return "LUA";
+    case AssetKind::Material: return "MAT";
+    case AssetKind::Audio: return "WAV";
+    case AssetKind::File: return "FILE";
+    case AssetKind::Directory:
+    default: return "";
+    }
+}
+
+void DrawAssetTypeIcon(AssetKind kind, ImDrawList* drawList,
+    const ImVec2& minimum, const ImVec2& maximum) {
+    const ImVec4 tint = AssetIconColor(kind);
+    const ImVec2 center{(minimum.x + maximum.x) * 0.5f, (minimum.y + maximum.y) * 0.5f};
+    const float side = std::max(12.0f, std::min(maximum.x - minimum.x, maximum.y - minimum.y) * 0.82f);
+    const ImVec2 iconMinimum{center.x - side * 0.5f, center.y - side * 0.5f};
+    const ImVec2 iconMaximum{center.x + side * 0.5f, center.y + side * 0.5f};
+    const ImU32 fill = ImGui::GetColorU32({tint.x * 0.20f, tint.y * 0.20f, tint.z * 0.20f, 0.95f});
+    const ImU32 border = ImGui::GetColorU32(tint);
+    drawList->AddRectFilled(iconMinimum, iconMaximum, fill, 5.0f);
+    drawList->AddRect(iconMinimum, iconMaximum, border, 5.0f, 1.0f);
+
+    if (kind == AssetKind::Directory) {
+        const float width = side * 0.68f;
+        const float height = side * 0.46f;
+        const ImVec2 folderMinimum{center.x - width * 0.5f, center.y - height * 0.42f};
+        const ImVec2 folderMaximum{center.x + width * 0.5f, center.y + height * 0.58f};
+        drawList->AddRectFilled({folderMinimum.x, folderMinimum.y - side * 0.10f},
+            {folderMinimum.x + width * 0.46f, folderMinimum.y + side * 0.08f}, border, 2.0f);
+        drawList->AddRectFilled(folderMinimum, folderMaximum, border, 2.0f);
+        return;
+    }
+
+    const char* label = AssetIconLabel(kind);
+    const ImVec2 textSize = ImGui::CalcTextSize(label);
+    drawList->AddText({center.x - textSize.x * 0.5f, center.y - textSize.y * 0.5f},
+        IM_COL32(235, 240, 245, 255), label);
+}
+
 } // namespace
 
 struct Editor::Impl {
@@ -110,6 +169,8 @@ struct Editor::Impl {
     MaterialSystem* Materials = nullptr;
 
     AssetCatalog Catalog;
+    std::unordered_map<std::string, std::shared_ptr<Texture>> AssetThumbnails;
+    std::unordered_set<std::string> AssetThumbnailFailures;
     std::filesystem::path ProjectRoot;
     std::filesystem::path CurrentScenePath;
     std::filesystem::path AssetDirectory;
@@ -252,6 +313,8 @@ struct Editor::Impl {
     }
 
     void Shutdown() {
+        AssetThumbnails.clear();
+        AssetThumbnailFailures.clear();
         PreviewObject.reset();
         PreviewImage.reset();
         PreviewRenderer.reset();
@@ -1482,10 +1545,8 @@ struct Editor::Impl {
                 const ImVec2 available = ImGui::GetContentRegionAvail();
                 const float maxWidth = std::max(32.0f, available.x);
                 const float maxHeight = std::max(32.0f, available.y - 54.0f);
-                const float fit = std::min(maxWidth / std::max(1.0f, imageWidth),
-                    maxHeight / std::max(1.0f, imageHeight));
-                ImGui::Image(TextureRef(PreviewImage->View()),
-                    {std::max(1.0f, imageWidth * fit), std::max(1.0f, imageHeight * fit)});
+                const Vec2 fitted = FitSizeToBox(imageWidth, imageHeight, maxWidth, maxHeight);
+                ImGui::Image(TextureRef(PreviewImage->View()), {fitted.x, fitted.y});
                 ImGui::Text("%ux%u, %u mip(s)", PreviewImage->Width(), PreviewImage->Height(),
                     PreviewImage->MipLevels());
                 if (ImGui::Button("Set as scene skybox")) {
@@ -1580,6 +1641,51 @@ struct Editor::Impl {
         ImGui::End();
     }
 
+    std::shared_ptr<Texture> GetAssetThumbnail(const AssetEntry& entry) {
+        if (entry.Kind != AssetKind::Image || !Resources) return nullptr;
+        const std::string key = entry.FullPath.lexically_normal().generic_string();
+        if (const auto found = AssetThumbnails.find(key); found != AssetThumbnails.end()) {
+            return found->second;
+        }
+        if (AssetThumbnailFailures.find(key) != AssetThumbnailFailures.end()) return nullptr;
+        auto texture = Resources->LoadTexture(entry.FullPath, true);
+        if (!texture) {
+            AssetThumbnailFailures.insert(key);
+            return nullptr;
+        }
+        AssetThumbnails.emplace(key, texture);
+        return texture;
+    }
+
+    std::shared_ptr<Texture> DrawAssetTile(const AssetEntry& entry, const std::string& display,
+        const ImVec2& minimum, const ImVec2& maximum) {
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImVec2 iconMinimum{minimum.x + 5.0f, minimum.y + 4.0f};
+        const ImVec2 iconMaximum{maximum.x - 5.0f, minimum.y + 58.0f};
+        auto thumbnail = GetAssetThumbnail(entry);
+        if (thumbnail && thumbnail->View()) {
+            drawList->AddRectFilled(iconMinimum, iconMaximum, IM_COL32(18, 22, 27, 255), 4.0f);
+            const Vec2 fitted = FitSizeToBox(static_cast<float>(thumbnail->Width()),
+                static_cast<float>(thumbnail->Height()), iconMaximum.x - iconMinimum.x - 6.0f,
+                iconMaximum.y - iconMinimum.y - 6.0f);
+            const ImVec2 center{(iconMinimum.x + iconMaximum.x) * 0.5f,
+                (iconMinimum.y + iconMaximum.y) * 0.5f};
+            const ImVec2 imageMinimum{center.x - fitted.x * 0.5f, center.y - fitted.y * 0.5f};
+            const ImVec2 imageMaximum{center.x + fitted.x * 0.5f, center.y + fitted.y * 0.5f};
+            drawList->AddImage(TextureRef(thumbnail->View()), imageMinimum, imageMaximum);
+            drawList->AddRect(iconMinimum, iconMaximum, IM_COL32(70, 145, 115, 255), 4.0f, 1.0f);
+        } else {
+            DrawAssetTypeIcon(entry.Kind, drawList, iconMinimum, iconMaximum);
+        }
+
+        const ImVec4 clipRectangle{minimum.x + 3.0f, minimum.y + 62.0f,
+            maximum.x - 3.0f, maximum.y - 3.0f};
+        drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {minimum.x + 4.0f, minimum.y + 62.0f},
+            IM_COL32(225, 230, 235, 255), display.c_str(), display.c_str() + display.size(),
+            std::max(1.0f, maximum.x - minimum.x - 8.0f), &clipRectangle);
+        return thumbnail;
+    }
+
     void BuildAssetBrowser() {
         if (!ImGui::Begin("Asset Browser", nullptr, ImGuiWindowFlags_NoCollapse)) {
             ImGui::End();
@@ -1587,6 +1693,10 @@ struct Editor::Impl {
         }
         if (ImGui::Button("Refresh")) {
             Catalog.Refresh();
+            // The previous frame has already been submitted. Release cached
+            // textures between frames so unreferenced images can be decoded again.
+            AssetThumbnails.clear();
+            AssetThumbnailFailures.clear();
             SetStatus(Catalog.LastError().empty() ? "Asset Browser refreshed" : Catalog.LastError(),
                 !Catalog.LastError().empty());
         }
@@ -1625,52 +1735,74 @@ struct Editor::Impl {
         };
 
         ImGui::BeginChild("AssetList", {0.0f, -58.0f}, true);
-        for (const auto& entry : Catalog.Entries()) {
-            const std::filesystem::path relative(entry.RelativePath);
-            const bool inCurrentFolder = relative.parent_path().lexically_normal() == AssetDirectory;
-            if (!searching && !inCurrentFolder) continue;
-            if (searching && entry.Directory) {
-                // Type filters show files only. A text-only search may still
-                // show matching folders for quick navigation.
-                if (AssetKindFilter != 0) continue;
-                if (!filterLower.empty() &&
-                    lower(relative.filename().generic_string()).find(filterLower) == std::string::npos) continue;
-            }
-            if (!kindMatches(entry.Kind, AssetKindFilter) && !entry.Directory) continue;
-            const std::string display = searching ? entry.RelativePath : relative.filename().generic_string();
-            if (!filterLower.empty() && !entry.Directory &&
-                lower(display).find(filterLower) == std::string::npos) continue;
-            ImGui::PushID(entry.RelativePath.c_str());
-            const std::string label = std::string(entry.Directory ? "[Folder] " : "[") +
-                (entry.Directory ? "" : AssetCatalog::KindName(entry.Kind)) +
-                (entry.Directory ? "" : "] ") + display;
-            const bool selected = SelectedAssetPath == entry.FullPath;
-            if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
-                SelectedAssetPath = entry.FullPath;
-                SelectedAssetKind = entry.Kind;
-                if (ImGui::IsMouseDoubleClicked(0)) {
-                    if (entry.Directory) {
-                        AssetDirectory = relative;
-                        SelectedAssetPath.clear();
-                    } else if (entry.Kind == AssetKind::Model || entry.Kind == AssetKind::Image) {
-                        OpenPreview(entry.FullPath, entry.Kind);
-                        PreviewVisible = true;
-                    } else if (entry.Kind == AssetKind::Scene) {
-                        RequestOpenScene(entry.FullPath);
+        const int columns = std::max(1, static_cast<int>(std::floor(
+            std::max(1.0f, ImGui::GetContentRegionAvail().x) / 112.0f)));
+        if (ImGui::BeginTable("AssetGrid", columns, ImGuiTableFlags_SizingStretchSame)) {
+            for (const auto& entry : Catalog.Entries()) {
+                const std::filesystem::path relative(entry.RelativePath);
+                const bool inCurrentFolder = relative.parent_path().lexically_normal() == AssetDirectory;
+                if (!searching && !inCurrentFolder) continue;
+                if (searching && entry.Directory) {
+                    // Type filters show files only. A text-only search may still
+                    // show matching folders for quick navigation.
+                    if (AssetKindFilter != 0) continue;
+                    if (!filterLower.empty() &&
+                        lower(relative.filename().generic_string()).find(filterLower) == std::string::npos) continue;
+                }
+                if (!kindMatches(entry.Kind, AssetKindFilter) && !entry.Directory) continue;
+                const std::string display = searching ? entry.RelativePath : relative.filename().generic_string();
+                if (!filterLower.empty() && !entry.Directory &&
+                    lower(display).find(filterLower) == std::string::npos) continue;
+
+                ImGui::TableNextColumn();
+                ImGui::PushID(entry.RelativePath.c_str());
+                const bool selected = SelectedAssetPath == entry.FullPath;
+                const bool clicked = ImGui::Selectable("##AssetTile", selected,
+                    ImGuiSelectableFlags_AllowDoubleClick, {0.0f, 96.0f});
+                const ImVec2 tileMinimum = ImGui::GetItemRectMin();
+                const ImVec2 tileMaximum = ImGui::GetItemRectMax();
+                const bool hovered = ImGui::IsItemHovered();
+                std::shared_ptr<Texture> thumbnail;
+                if (ImGui::IsRectVisible(tileMinimum, tileMaximum)) {
+                    thumbnail = DrawAssetTile(entry, display, tileMinimum, tileMaximum);
+                }
+                if (clicked) {
+                    SelectedAssetPath = entry.FullPath;
+                    SelectedAssetKind = entry.Kind;
+                    if (ImGui::IsMouseDoubleClicked(0)) {
+                        if (entry.Directory) {
+                            AssetDirectory = relative;
+                            SelectedAssetPath.clear();
+                        } else if (entry.Kind == AssetKind::Model || entry.Kind == AssetKind::Image) {
+                            OpenPreview(entry.FullPath, entry.Kind);
+                            PreviewVisible = true;
+                        } else if (entry.Kind == AssetKind::Scene) {
+                            RequestOpenScene(entry.FullPath);
+                        }
                     }
                 }
+                if (!entry.Directory && ImGui::BeginDragDropSource()) {
+                    const std::string payload = entry.FullPath.string();
+                    ImGui::SetDragDropPayload("ASTRA_ASSET_PATH", payload.c_str(), payload.size() + 1);
+                    ImGui::Text("Drag %s", entry.RelativePath.c_str());
+                    ImGui::EndDragDropSource();
+                }
+                if (hovered) {
+                    const std::string kindName = AssetCatalog::KindName(entry.Kind);
+                    if (thumbnail) {
+                        ImGui::SetTooltip("%s\n%s\n%ux%u texture\nDouble-click to preview",
+                            kindName.c_str(), entry.FullPath.generic_string().c_str(),
+                            thumbnail->Width(), thumbnail->Height());
+                    } else {
+                        ImGui::SetTooltip("%s\n%s\n%s", kindName.c_str(),
+                            entry.FullPath.generic_string().c_str(),
+                            entry.Directory ? "Double-click to open" :
+                                "Double-click to preview/open; drag models to Scene");
+                    }
+                }
+                ImGui::PopID();
             }
-            if (!entry.Directory && ImGui::BeginDragDropSource()) {
-                const std::string payload = entry.FullPath.string();
-                ImGui::SetDragDropPayload("ASTRA_ASSET_PATH", payload.c_str(), payload.size() + 1);
-                ImGui::Text("Drag %s", entry.RelativePath.c_str());
-                ImGui::EndDragDropSource();
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s\n%s", entry.FullPath.generic_string().c_str(),
-                    entry.Directory ? "Double-click to open" : "Double-click to preview/open; drag models to Scene");
-            }
-            ImGui::PopID();
+            ImGui::EndTable();
         }
         ImGui::EndChild();
 
