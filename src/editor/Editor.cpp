@@ -1407,7 +1407,7 @@ struct Editor::Impl {
         }
 
         const bool previewing = PreviewVisible && PreviewPath == SelectedAssetPath;
-        if (AssetCatalog::IsPreviewable(SelectedAssetKind)) {
+        if (AssetCatalog::IsPreviewable(SelectedAssetKind, SelectedAssetPath)) {
             if (ImGui::Button(previewing ? "Reload Preview" : "Open Preview")) {
                 OpenPreview(SelectedAssetPath, SelectedAssetKind);
             }
@@ -1426,6 +1426,10 @@ struct Editor::Impl {
         }
         if (SelectedAssetKind == AssetKind::Script && ImGui::Button("Edit Script")) {
             OpenScript(SelectedAssetPath);
+        }
+        if (SelectedAssetKind == AssetKind::Material &&
+            !AssetCatalog::IsPreviewable(SelectedAssetKind, SelectedAssetPath)) {
+            ImGui::TextWrapped("Wavefront .mtl is an OBJ dependency. Sphere Preview supports Astra .material files.");
         }
 
         ImGui::Separator();
@@ -1454,6 +1458,23 @@ struct Editor::Impl {
                 ImGui::Text("Transport: %s", state);
             } else {
                 ImGui::TextDisabled("Audio metadata is unavailable because the stream did not load.");
+            }
+        } else if (SelectedAssetKind == AssetKind::Material && previewing) {
+            const auto& model = PreviewObject ? PreviewObject->GetModel() : nullptr;
+            if (model && !model->Materials.empty() && model->Materials.front()) {
+                const auto& material = model->Materials.front();
+                ImGui::Text("Preview geometry: UV sphere, 32 segments x 16 rings");
+                ImGui::TextDisabled("Material: %s", material->Name.c_str());
+                ImGui::TextDisabled("Metallic: %.3f | Roughness: %.3f",
+                    material->Metallic, material->Roughness);
+                ImGui::TextDisabled("Normal strength: %.3f | AO strength: %.3f",
+                    material->NormalStrength, material->OcclusionStrength);
+                DrawTextureInfo("Albedo", material->AlbedoTexture);
+                DrawTextureInfo("Normal", material->NormalTexture);
+                DrawTextureInfo("ORM", material->OrmTexture);
+                DrawTextureInfo("Emissive", material->EmissiveTexture);
+            } else {
+                ImGui::TextDisabled("Material metadata is unavailable because loading failed.");
             }
         }
     }
@@ -1715,8 +1736,39 @@ struct Editor::Impl {
         if (Audio) Audio->UnloadPreview();
     }
 
+    void InitializeModelPreview(const std::shared_ptr<Model>& loaded) {
+        PreviewScene.Sun.Direction = Normalize({-0.45f, -1.0f, -0.35f});
+        PreviewScene.Sun.Intensity = 3.0f;
+        PreviewScene.AmbientIntensity = 0.75f;
+        PreviewScene.SkyColor = {0.32f, 0.45f, 0.68f};
+        PreviewScene.GroundColor = {0.12f, 0.10f, 0.08f};
+        PreviewScene.SkyboxEnabled = true;
+        PreviewScene.SkyboxIntensity = 0.8f;
+        PreviewObject = std::make_shared<SceneObject>("Preview", CloneModel(loaded));
+        Vec3 center{};
+        float radius = 1.0f;
+        float scale = 1.0f;
+        if (ObjectBounds(*PreviewObject, center, radius) && radius > kEpsilon) scale = 1.5f / radius;
+        PreviewObject->SetScale({scale, scale, scale});
+        PreviewObject->SetPosition(-center * scale);
+        PreviewScene.AddObject(PreviewObject);
+        const auto& model = PreviewObject->GetModel();
+        if (PreviewKind == AssetKind::Model && model && !model->Animations.empty()) {
+            PreviewObject->PlayAnimationAt(0);
+        } else {
+            PreviewPlaying = false;
+        }
+        PreviewScene.BeginStep();
+        if (!PreviewRenderer) {
+            PreviewRenderer = std::make_unique<Renderer>();
+            PreviewRenderer->Initialize(*Gfx, *Resources, 512);
+            PreviewRenderer->Resize(384, 384);
+        }
+        UpdatePreviewCamera(1.0f);
+    }
+
     void OpenPreview(const std::filesystem::path& path, AssetKind kind) {
-        if (!AssetCatalog::IsPreviewable(kind)) return;
+        if (!AssetCatalog::IsPreviewable(kind, path)) return;
         ClosePreview();
         PreviewVisible = true;
         PreviewPath = path;
@@ -1742,43 +1794,30 @@ struct Editor::Impl {
             }
             return;
         }
-        if (!Models || !Resources) {
-            SetStatus("Model preview services are unavailable: " + path.string(), true);
-            return;
-        }
-        auto loaded = Models->Load(path);
-        if (!loaded) {
-            SetStatus("Could not create model preview: " + path.string(), true);
-            return;
-        }
-        PreviewScene.Sun.Direction = Normalize({-0.45f, -1.0f, -0.35f});
-        PreviewScene.Sun.Intensity = 3.0f;
-        PreviewScene.AmbientIntensity = 0.75f;
-        PreviewScene.SkyColor = {0.32f, 0.45f, 0.68f};
-        PreviewScene.GroundColor = {0.12f, 0.10f, 0.08f};
-        PreviewScene.SkyboxEnabled = true;
-        PreviewScene.SkyboxIntensity = 0.8f;
-        PreviewObject = std::make_shared<SceneObject>("Preview", CloneModel(loaded));
-        Vec3 center{};
-        float radius = 1.0f;
-        float scale = 1.0f;
-        if (ObjectBounds(*PreviewObject, center, radius) && radius > kEpsilon) scale = 1.5f / radius;
-        PreviewObject->SetScale({scale, scale, scale});
-        PreviewObject->SetPosition(-center * scale);
-        PreviewScene.AddObject(PreviewObject);
-        const auto& model = PreviewObject->GetModel();
-        if (model && !model->Animations.empty()) {
-            PreviewObject->PlayAnimationAt(0);
+        std::shared_ptr<Model> loaded;
+        if (kind == AssetKind::Material) {
+            if (!Materials || !Resources) {
+                SetStatus("Material preview services are unavailable: " + path.string(), true);
+                return;
+            }
+            auto material = Materials->Load(path);
+            if (!material) {
+                SetStatus("Could not load Astra material preview: " + path.string(), true);
+                return;
+            }
+            loaded = Model::CreateSphere(*Resources, material);
         } else {
-            PreviewPlaying = false;
+            if (!Models || !Resources) {
+                SetStatus("Model preview services are unavailable: " + path.string(), true);
+                return;
+            }
+            loaded = Models->Load(path);
+            if (!loaded) {
+                SetStatus("Could not create model preview: " + path.string(), true);
+                return;
+            }
         }
-        PreviewScene.BeginStep();
-        if (!PreviewRenderer) {
-            PreviewRenderer = std::make_unique<Renderer>();
-            PreviewRenderer->Initialize(*Gfx, *Resources, 512);
-            PreviewRenderer->Resize(384, 384);
-        }
-        UpdatePreviewCamera(1.0f);
+        InitializeModelPreview(loaded);
     }
 
     void BuildPreview() {
@@ -1787,9 +1826,9 @@ struct Editor::Impl {
             return;
         }
         if (!PreviewVisible) {
-            ImGui::TextDisabled("Click a model, image or audio asset in Asset Browser.");
+            ImGui::TextDisabled("Click a model, .material, image or audio asset in Asset Browser.");
             ImGui::TextDisabled("All asset types use this same Preview panel.");
-            ImGui::TextDisabled("Model view: drag to orbit; use the wheel to zoom.");
+            ImGui::TextDisabled("Materials appear on a UV sphere; 3D view: drag to orbit, wheel to zoom.");
             ImGui::End();
             return;
         }
@@ -1854,7 +1893,8 @@ struct Editor::Impl {
             return;
         }
 
-        if (PreviewKind == AssetKind::Model && PreviewObject && PreviewRenderer) {
+        if ((PreviewKind == AssetKind::Model || PreviewKind == AssetKind::Material) &&
+            PreviewObject && PreviewRenderer) {
             const auto& model = PreviewObject->GetModel();
             if (model && !model->Animations.empty()) {
                 std::vector<const char*> names;
@@ -1922,7 +1962,8 @@ struct Editor::Impl {
                 }
             }
         } else {
-            ImGui::TextDisabled("Model preview is unavailable. See Inspector status and astra.log.");
+            ImGui::TextDisabled("%s preview is unavailable. See Inspector status and astra.log.",
+                PreviewKind == AssetKind::Material ? "Material" : "Model");
         }
         ImGui::End();
     }
@@ -2163,7 +2204,7 @@ struct Editor::Impl {
                             SelectedAssetKind = AssetKind::File;
                             Select(SelectionKind::None);
                         }
-                    } else if (AssetCatalog::IsPreviewable(entry.Kind)) {
+                    } else if (AssetCatalog::IsPreviewable(entry.Kind, entry.FullPath)) {
                         // The first click already opened the preview. Do not reload
                         // it again when the second click completes a double-click.
                         if (!doubleClicked) OpenPreview(entry.FullPath, entry.Kind);
@@ -2188,9 +2229,13 @@ struct Editor::Impl {
                         action = "Click to inspect; double-click to open";
                     } else if (entry.Kind == AssetKind::Script) {
                         action = "Click to inspect; double-click to edit";
-                    } else if (AssetCatalog::IsPreviewable(entry.Kind)) {
-                        action = entry.Kind == AssetKind::Model ?
-                            "Click to preview; drag to Scene" : "Click to preview";
+                    } else if (entry.Kind == AssetKind::Material &&
+                        !AssetCatalog::IsPreviewable(entry.Kind, entry.FullPath)) {
+                        action = "Click to inspect; sphere Preview requires an Astra .material file";
+                    } else if (AssetCatalog::IsPreviewable(entry.Kind, entry.FullPath)) {
+                        action = entry.Kind == AssetKind::Model ? "Click to preview; drag to Scene" :
+                            (entry.Kind == AssetKind::Material ?
+                                "Click to preview on a sphere" : "Click to preview");
                     }
                     if (thumbnail) {
                         ImGui::SetTooltip("%s\n%s\n%ux%u texture\n%s",

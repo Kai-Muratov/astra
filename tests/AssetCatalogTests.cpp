@@ -30,12 +30,14 @@ int main() {
     std::ofstream(temporary / "scene.astscene") << "fixture";
     std::ofstream(temporary / "script.lua") << "fixture";
     std::ofstream(temporary / "audio.WAV") << "fixture";
+    std::ofstream(temporary / "painted.MATERIAL") << "basecolor = 1 0 0 1";
+    std::ofstream(temporary / "models" / "mesh.mtl") << "newmtl painted";
 
     astra::AssetCatalog catalog;
     std::string error;
     expect(catalog.SetRoot(temporary, error), "catalog accepts a directory root");
     expect(error.empty(), "catalog scan has no error");
-    expect(catalog.Entries().size() == 8, "catalog finds directories and files recursively");
+    expect(catalog.Entries().size() == 10, "catalog finds directories and files recursively");
     std::size_t models = 0;
     std::size_t images = 0;
     std::size_t audio = 0;
@@ -61,22 +63,26 @@ int main() {
     expect(directories == 2, "model and image directories are cataloged distinctly");
     expect(astra::AssetCatalog::KindName(astra::AssetKind::Directory) == "Folder",
         "directory kind has a useful display name");
-    expect(astra::AssetCatalog::IsPreviewable(astra::AssetKind::Model) &&
-        astra::AssetCatalog::IsPreviewable(astra::AssetKind::Image) &&
-        astra::AssetCatalog::IsPreviewable(astra::AssetKind::Audio),
-        "models, images and audio share the one-click Preview route");
-    expect(!astra::AssetCatalog::IsPreviewable(astra::AssetKind::Scene) &&
-        !astra::AssetCatalog::IsPreviewable(astra::AssetKind::Script) &&
-        !astra::AssetCatalog::IsPreviewable(astra::AssetKind::Material) &&
-        !astra::AssetCatalog::IsPreviewable(astra::AssetKind::File) &&
-        !astra::AssetCatalog::IsPreviewable(astra::AssetKind::Directory),
-        "non-previewable assets keep their existing open/inspect routes");
+    expect(astra::AssetCatalog::Classify(temporary / "painted.MATERIAL") == astra::AssetKind::Material &&
+        astra::AssetCatalog::Classify(temporary / "models" / "mesh.mtl") == astra::AssetKind::Material,
+        "Astra and Wavefront material extensions are classified case-insensitively");
+    expect(astra::AssetCatalog::IsPreviewable(astra::AssetKind::Model, temporary / "mesh.obj") &&
+        astra::AssetCatalog::IsPreviewable(astra::AssetKind::Image, temporary / "sky.png") &&
+        astra::AssetCatalog::IsPreviewable(astra::AssetKind::Audio, temporary / "audio.wav") &&
+        astra::AssetCatalog::IsPreviewable(astra::AssetKind::Material, temporary / "painted.MATERIAL"),
+        "models, images, audio and Astra materials share the one-click Preview route");
+    expect(!astra::AssetCatalog::IsPreviewable(astra::AssetKind::Scene, temporary / "scene.astscene") &&
+        !astra::AssetCatalog::IsPreviewable(astra::AssetKind::Script, temporary / "script.lua") &&
+        !astra::AssetCatalog::IsPreviewable(astra::AssetKind::Material, temporary / "models/mesh.mtl") &&
+        !astra::AssetCatalog::IsPreviewable(astra::AssetKind::File, temporary / "notes.txt") &&
+        !astra::AssetCatalog::IsPreviewable(astra::AssetKind::Directory, temporary / "models"),
+        "non-previewable assets and Wavefront dependencies keep their inspect routes");
     expect(animationCandidates == 1, "only animation-capable model formats are animation candidates");
     expect(catalog.Entries().front().Directory, "directories sort before files");
 
     std::ofstream(temporary / "images" / "new.jpg") << "fixture";
     catalog.Refresh();
-    expect(catalog.Entries().size() == 9, "refresh discovers new files");
+    expect(catalog.Entries().size() == 11, "refresh discovers new files");
     expect(!catalog.SetRoot(temporary / "missing", error) && !error.empty(),
         "missing root returns a useful error");
 

@@ -47,7 +47,12 @@ bool AssetCatalog::IsAnimationCandidate(const std::filesystem::path& path) {
     return extension == ".fbx" || extension == ".gltf" || extension == ".glb";
 }
 
-bool AssetCatalog::IsPreviewable(AssetKind kind) {
+bool AssetCatalog::IsPreviewable(AssetKind kind, const std::filesystem::path& path) {
+    if (kind == AssetKind::Material) {
+        // Wavefront .mtl files are OBJ dependencies, not Astra's key=value
+        // material format. Do not route them through MaterialSystem::Load.
+        return LowerExtension(path) == ".material";
+    }
     return kind == AssetKind::Model || kind == AssetKind::Image || kind == AssetKind::Audio;
 }
 
