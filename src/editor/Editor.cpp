@@ -22,6 +22,7 @@
 
 #include "audio/AudioSystem.h"
 #include "editor/AssetCatalog.h"
+#include "editor/ScriptDocument.h"
 #include "editor/GameExporter.h"
 #include "editor/ViewportMath.h"
 #include "core/FileSystem.h"
@@ -51,6 +52,30 @@ constexpr std::size_t kNoSelection = static_cast<std::size_t>(-1);
 
 ImTextureRef TextureRef(ID3D11ShaderResourceView* view) {
     return ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(view)));
+}
+
+bool SameFile(const std::filesystem::path& left, const std::filesystem::path& right) {
+    if (left.empty() || right.empty()) return false;
+    std::error_code code;
+    const bool same = std::filesystem::equivalent(left, right, code);
+    return !code && same;
+}
+
+int ResizeScriptText(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        auto* text = static_cast<std::string*>(data->UserData);
+        text->reserve(static_cast<std::size_t>(data->BufSize));
+        text->resize(static_cast<std::size_t>(data->BufTextLen));
+        data->Buf = text->data();
+    }
+    return 0;
+}
+
+bool ScriptInputTextMultiline(const char* label, std::string& text, const ImVec2& size) {
+    const ImGuiInputTextFlags flags = ImGuiInputTextFlags_AllowTabInput |
+        ImGuiInputTextFlags_CallbackResize;
+    return ImGui::InputTextMultiline(label, text.data(), text.capacity() + 1,
+        size, flags, &ResizeScriptText, &text);
 }
 
 bool ProjectToScreen(const Camera& camera, const Vec3& world,
@@ -230,6 +255,12 @@ struct Editor::Impl {
     float PreviewYaw = 0.65f;
     float PreviewPitch = 0.35f;
     float PreviewDistance = 4.5f;
+
+    ScriptDocument Script;
+    bool ScriptEditorVisible = false;
+    bool ScriptEditorFocusRequested = false;
+    bool ScriptEditorFocused = false;
+    ImGuiID PreviewDockId = 0;
 
     bool ContextCreated = false;
     bool Win32Initialized = false;
@@ -427,6 +458,7 @@ struct Editor::Impl {
             ImGuiID assets = 0;
             ImGuiID preview = 0;
             ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.68f, &assets, &preview);
+            PreviewDockId = preview;
 
             ImGui::DockBuilderDockWindow("Toolbar", toolbar);
             ImGui::DockBuilderDockWindow("Hierarchy", hierarchy);
@@ -558,6 +590,48 @@ struct Editor::Impl {
         if (!converted) return false;
         result = std::filesystem::path(path);
         return true;
+    }
+
+    void OpenScript(const std::filesystem::path& path) {
+        if (AssetCatalog::Classify(path) != AssetKind::Script) {
+            SetStatus("Script Editor accepts Lua .lua files: " + path.string(), true);
+            return;
+        }
+        const bool sameOpen = Script.IsOpen() &&
+            (Script.Path() == path || SameFile(Script.Path(), path));
+        if (Script.IsOpen() && Script.Dirty() && !sameOpen) {
+            SetStatus("Save or Discard & Reload the current script before opening another file", true);
+            return;
+        }
+        if (!sameOpen) {
+            std::string error;
+            if (!Script.Open(path, error)) {
+                SetStatus(error, true);
+                return;
+            }
+        }
+        ScriptEditorVisible = true;
+        ScriptEditorFocusRequested = true;
+        SelectedAssetPath = path;
+        SelectedAssetKind = AssetKind::Script;
+        Select(SelectionKind::Asset);
+        SetStatus("Script ready: " + path.filename().string());
+    }
+
+    bool SaveScript() {
+        if (!Script.IsOpen()) return false;
+        std::string error;
+        if (!Script.Save(error)) {
+            SetStatus(error, true);
+            return false;
+        }
+        SetStatus("Saved script " + Script.Path().filename().string());
+        return true;
+    }
+
+    bool SceneUsesOpenScript() const {
+        return Script.IsOpen() && !ActiveScene->ScriptPath.empty() &&
+            SameFile(ResolveProjectPath(ActiveScene->ScriptPath), Script.Path());
     }
 
     bool ReloadScripts() {
@@ -1350,6 +1424,9 @@ struct Editor::Impl {
         if (SelectedAssetKind == AssetKind::Scene && ImGui::Button("Open Scene")) {
             RequestOpenScene(SelectedAssetPath);
         }
+        if (SelectedAssetKind == AssetKind::Script && ImGui::Button("Edit Script")) {
+            OpenScript(SelectedAssetPath);
+        }
 
         ImGui::Separator();
         if (SelectedAssetKind == AssetKind::Model) {
@@ -1850,6 +1927,105 @@ struct Editor::Impl {
         ImGui::End();
     }
 
+    void BuildScriptEditor() {
+        if (!ScriptEditorVisible) return;
+        if (ScriptEditorFocusRequested) {
+            if (PreviewDockId != 0) ImGui::SetNextWindowDockID(PreviewDockId, ImGuiCond_Always);
+            ImGui::SetNextWindowFocus();
+            ScriptEditorFocusRequested = false;
+        }
+        ImGui::SetNextWindowSize({560.0f, 420.0f}, ImGuiCond_FirstUseEver);
+        const bool begun = ImGui::Begin("Script Editor", nullptr, ImGuiWindowFlags_NoCollapse);
+        ScriptEditorFocused = ImGui::IsWindowFocused();
+        if (!begun) {
+            ImGui::End();
+            return;
+        }
+
+        ImGui::BeginDisabled(Script.Dirty());
+        if (ImGui::Button("Open...")) {
+            std::filesystem::path path = Script.IsOpen() ? Script.Path() : ProjectRoot / "scripts";
+            if (ChooseFile(false, L"Lua script (*.lua)\0*.lua\0All files (*.*)\0*.*\0\0",
+                L"lua", path)) {
+                OpenScript(path);
+            }
+        }
+        ImGui::EndDisabled();
+        if (Script.Dirty() && ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Save or Discard & Reload before opening another file");
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!Script.IsOpen());
+        if (ImGui::Button("Save")) SaveScript();
+        ImGui::EndDisabled();
+        if (Script.IsOpen() && ImGui::IsItemHovered()) ImGui::SetTooltip("Ctrl+S saves this script without executing it");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!Script.IsOpen());
+        if (ImGui::Button(Script.Dirty() ? "Discard & Reload" : "Reload")) {
+            const bool discarded = Script.Dirty();
+            std::string error;
+            if (Script.Reload(error)) {
+                SetStatus(std::string(discarded ? "Discarded edits and reloaded " : "Reloaded ") +
+                    Script.Path().filename().string());
+            } else {
+                SetStatus(error, true);
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(Script.IsOpen() && Script.Dirty());
+        if (ImGui::Button("Close")) {
+            ScriptEditorVisible = false;
+            ScriptEditorFocused = false;
+            Script.Close();
+        }
+        ImGui::EndDisabled();
+        if (Script.Dirty() && ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Save or Discard & Reload before closing");
+        }
+        if (!ScriptEditorVisible) {
+            ImGui::End();
+            return;
+        }
+
+        if (!Script.IsOpen()) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Double-click a .lua asset in Asset Browser or use Open....");
+            ImGui::TextDisabled("Editing and Save never execute Lua. Reload Scene Script is explicit.");
+            ImGui::End();
+            return;
+        }
+
+        const std::string displayName = Script.Path().filename().generic_string();
+        const std::string displayPath = Script.Path().generic_string();
+        ImGui::TextDisabled("%s%s", displayName.c_str(), Script.Dirty() ? " *" : "");
+        ImGui::TextDisabled("Path: %s", displayPath.c_str());
+        ImGui::Separator();
+        const ImVec2 available = ImGui::GetContentRegionAvail();
+        const ImVec2 editorSize{
+            std::max(32.0f, available.x),
+            std::max(120.0f, available.y - 62.0f)};
+        ScriptInputTextMultiline("##LuaSource", Script.Text(), editorSize);
+        ImGui::TextDisabled("%zu byte(s) | %s", Script.Text().size(),
+            Script.Dirty() ? "Modified" : "Saved");
+
+        const bool canReloadScene = SceneUsesOpenScript() && !Script.Dirty();
+        ImGui::BeginDisabled(!canReloadScene);
+        if (ImGui::Button("Reload Scene Script")) {
+            if (ReloadScripts()) {
+                SetStatus("Reloaded scene script " + Script.Path().filename().string());
+            }
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(canReloadScene
+                ? "Reset Lua state and execute the saved scene chunk"
+                : (Script.Dirty() ? "Save the script before reloading the scene" :
+                    "Assign this file as Scene / Project -> Lua script first"));
+        }
+        ImGui::End();
+    }
+
     std::shared_ptr<Texture> GetAssetThumbnail(const AssetEntry& entry) {
         if (entry.Kind != AssetKind::Image || !Resources) return nullptr;
         const std::string key = entry.FullPath.lexically_normal().generic_string();
@@ -1993,6 +2169,8 @@ struct Editor::Impl {
                         if (!doubleClicked) OpenPreview(entry.FullPath, entry.Kind);
                     } else if (entry.Kind == AssetKind::Scene && doubleClicked) {
                         RequestOpenScene(entry.FullPath);
+                    } else if (entry.Kind == AssetKind::Script && doubleClicked) {
+                        OpenScript(entry.FullPath);
                     }
                 }
                 if (!entry.Directory && ImGui::BeginDragDropSource()) {
@@ -2008,6 +2186,8 @@ struct Editor::Impl {
                     std::string action = "Click to inspect";
                     if (entry.Directory || entry.Kind == AssetKind::Scene) {
                         action = "Click to inspect; double-click to open";
+                    } else if (entry.Kind == AssetKind::Script) {
+                        action = "Click to inspect; double-click to edit";
                     } else if (AssetCatalog::IsPreviewable(entry.Kind)) {
                         action = entry.Kind == AssetKind::Model ?
                             "Click to preview; drag to Scene" : "Click to preview";
@@ -2031,6 +2211,7 @@ struct Editor::Impl {
 
     void Build() {
         if (!FrameActive) return;
+        ScriptEditorFocused = false;
         BuildDockSpace();
         BuildToolbar();
         BuildHierarchy();
@@ -2038,9 +2219,14 @@ struct Editor::Impl {
         BuildInspector();
         BuildAssetBrowser();
         BuildPreview();
+        BuildScriptEditor();
 
         ImGuiIO& io = ImGui::GetIO();
-        if (!io.WantTextInput) {
+        const bool saveScriptShortcut = ScriptEditorFocused && Script.IsOpen() && io.KeyCtrl &&
+            ImGui::IsKeyPressed(ImGuiKey_S, false);
+        if (saveScriptShortcut) {
+            SaveScript();
+        } else if (!io.WantTextInput) {
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
                 if (io.KeyShift) SaveSceneAs();
                 else SaveScene();
@@ -2048,7 +2234,7 @@ struct Editor::Impl {
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) DuplicateSelected();
             if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) DeleteSelected();
         }
-        if (ImGui::IsAnyItemActive() && ImGui::IsMouseDown(0)) Dirty = true;
+        if (ImGui::IsAnyItemActive() && ImGui::IsMouseDown(0) && !ScriptEditorFocused) Dirty = true;
         if (ViewportMouseOwner && !ImGui::IsAnyMouseDown()) ViewportMouseOwner = false;
         const bool clickedViewport = ViewportHovered &&
             (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) || ImGui::IsMouseClicked(2));
