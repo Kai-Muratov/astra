@@ -47,6 +47,10 @@ bool AssetCatalog::IsAnimationCandidate(const std::filesystem::path& path) {
     return extension == ".fbx" || extension == ".gltf" || extension == ".glb";
 }
 
+bool AssetCatalog::IsPreviewable(AssetKind kind) {
+    return kind == AssetKind::Model || kind == AssetKind::Image || kind == AssetKind::Audio;
+}
+
 std::string AssetCatalog::KindName(AssetKind kind) {
     switch (kind) {
     case AssetKind::Directory: return "Folder";

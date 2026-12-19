@@ -37,6 +37,7 @@ public:
 
     static AssetKind Classify(const std::filesystem::path& path);
     static bool IsAnimationCandidate(const std::filesystem::path& path);
+    static bool IsPreviewable(AssetKind kind);
     static std::string KindName(AssetKind kind);
 
 private:

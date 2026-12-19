@@ -101,20 +101,20 @@ int main() {
     expect(audio.PreviewTime() > 0.0f, "null backend advances the real stream cursor");
 
     audio.PausePreview();
-    expect(!audio.IsPreviewPlaying(), "pause stops preview playback");
+    expect(!audio.IsPreviewPlaying() && audio.IsPreviewPaused(), "pause stops playback and reports paused state");
     const float pausedAt = audio.PreviewTime();
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
     expect(Near(audio.PreviewTime(), pausedAt), "pause preserves the cursor while time passes");
     expect(audio.SeekPreview(0.25f), "seek works while paused");
     expect(Near(audio.PreviewTime(), 0.25f), "paused seek updates the displayed cursor");
     expect(audio.PlayPreview(), "play resumes a paused stream");
-    expect(audio.IsPreviewPlaying() && audio.PreviewTime() >= 0.24f,
-        "resume starts from the paused/seek position");
+    expect(audio.IsPreviewPlaying() && !audio.IsPreviewPaused() && audio.PreviewTime() >= 0.24f,
+        "resume starts from the paused/seek position and clears paused state");
     audio.SetSimulationPaused(false);
     expect(audio.IsPreviewPlaying(), "simulation resume does not alter preview transport");
 
     audio.StopPreview();
-    expect(!audio.IsPreviewPlaying(), "stop ends playback");
+    expect(!audio.IsPreviewPlaying() && !audio.IsPreviewPaused(), "stop ends playback and clears paused state");
     expect(Near(audio.PreviewTime(), 0.0f), "stop rewinds to zero");
     expect(audio.PlayPreview() && audio.IsPreviewPlaying(), "play restarts a stopped preview");
     expect(audio.PreviewTime() < 0.1f, "restart after stop begins at zero");

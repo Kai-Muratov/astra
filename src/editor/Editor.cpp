@@ -188,7 +188,7 @@ ModelMetadata CalculateModelMetadata(const Model& model) {
 } // namespace
 
 struct Editor::Impl {
-    enum class SelectionKind { None, Object, Sun, PointLight, EditorCamera, GameCamera, Audio };
+    enum class SelectionKind { None, Object, Sun, PointLight, EditorCamera, GameCamera, Audio, Asset };
 
     Window* OwningWindow = nullptr;
     Graphics* Gfx = nullptr;
@@ -348,6 +348,7 @@ struct Editor::Impl {
     void Shutdown() {
         AssetThumbnails.clear();
         AssetThumbnailFailures.clear();
+        if (Audio) Audio->UnloadPreview();
         PreviewObject.reset();
         PreviewImage.reset();
         PreviewRenderer.reset();
@@ -1086,7 +1087,7 @@ struct Editor::Impl {
     }
 
     void DrawModelMetadata(const Model& model, const std::filesystem::path& source,
-        const SceneObject* object, bool defaultOpen) {
+        const SceneObject* object, bool defaultOpen, bool includeFileDetails = true) {
         const ImGuiTreeNodeFlags flags = defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
         if (!ImGui::CollapsingHeader("Model metadata", flags)) return;
         const ModelMetadata metadata = CalculateModelMetadata(model);
@@ -1099,18 +1100,20 @@ struct Editor::Impl {
         ImGui::TextDisabled("Animation clips: %zu | Mesh GPU memory: %s",
             metadata.Animations, meshBytes.c_str());
 
-        if (source.empty()) {
-            ImGui::TextDisabled("Source: procedural geometry");
-        } else {
-            ImGui::TextDisabled("Source: %s", source.generic_string().c_str());
-            std::error_code code;
-            const std::filesystem::path resolved = ResolveProjectPath(source);
-            const std::uintmax_t size = std::filesystem::file_size(resolved, code);
-            if (!code) {
-                const std::string fileSize = FormatByteSize(static_cast<std::uint64_t>(size));
-                ImGui::TextDisabled("File size: %s", fileSize.c_str());
+        if (includeFileDetails) {
+            if (source.empty()) {
+                ImGui::TextDisabled("Source: procedural geometry");
             } else {
-                ImGui::TextDisabled("File size: unavailable (%s)", code.message().c_str());
+                ImGui::TextDisabled("Source: %s", source.generic_string().c_str());
+                std::error_code code;
+                const std::filesystem::path resolved = ResolveProjectPath(source);
+                const std::uintmax_t size = std::filesystem::file_size(resolved, code);
+                if (!code) {
+                    const std::string fileSize = FormatByteSize(static_cast<std::uint64_t>(size));
+                    ImGui::TextDisabled("File size: %s", fileSize.c_str());
+                } else {
+                    ImGui::TextDisabled("File size: unavailable (%s)", code.message().c_str());
+                }
             }
         }
         if (object) {
@@ -1306,6 +1309,78 @@ struct Editor::Impl {
         ImGui::TextDisabled("Stop pauses effects at their PCM cursor; music is independent.");
     }
 
+    void DrawAssetInspector() {
+        ImGui::TextUnformatted("Asset");
+        if (SelectedAssetPath.empty()) {
+            ImGui::TextDisabled("Select an asset in Asset Browser.");
+            return;
+        }
+        const std::string kindName = AssetCatalog::KindName(SelectedAssetKind);
+        const std::string displayName = SelectedAssetPath.filename().generic_string();
+        const std::string displayPath = SelectedAssetPath.generic_string();
+        ImGui::Text("Type: %s", kindName.c_str());
+        ImGui::TextDisabled("Name: %s", displayName.c_str());
+        ImGui::TextDisabled("Path: %s", displayPath.c_str());
+        if (SelectedAssetKind != AssetKind::Directory) {
+            std::error_code code;
+            const std::uintmax_t size = std::filesystem::file_size(SelectedAssetPath, code);
+            if (!code) {
+                const std::string fileSize = FormatByteSize(static_cast<std::uint64_t>(size));
+                ImGui::TextDisabled("File size: %s", fileSize.c_str());
+            } else {
+                ImGui::TextDisabled("File size: unavailable (%s)", code.message().c_str());
+            }
+        }
+
+        const bool previewing = PreviewVisible && PreviewPath == SelectedAssetPath;
+        if (AssetCatalog::IsPreviewable(SelectedAssetKind)) {
+            if (ImGui::Button(previewing ? "Reload Preview" : "Open Preview")) {
+                OpenPreview(SelectedAssetPath, SelectedAssetKind);
+            }
+        }
+        if (SelectedAssetKind == AssetKind::Model && ImGui::Button("Place in Scene")) {
+            CreateModel(SelectedAssetPath);
+        }
+        if (SelectedAssetKind == AssetKind::Image && ImGui::Button("Set as Skybox")) {
+            ActiveScene->SkyboxPath = ProjectRelativePath(SelectedAssetPath);
+            ActiveScene->SkyboxEnabled = true;
+            Dirty = true;
+            SetStatus("Skybox set to " + SelectedAssetPath.filename().string());
+        }
+        if (SelectedAssetKind == AssetKind::Scene && ImGui::Button("Open Scene")) {
+            RequestOpenScene(SelectedAssetPath);
+        }
+
+        ImGui::Separator();
+        if (SelectedAssetKind == AssetKind::Model) {
+            const std::shared_ptr<Model> model = previewing && PreviewObject ?
+                PreviewObject->GetModel() : nullptr;
+            if (model) {
+                DrawModelMetadata(*model, PreviewPath, PreviewObject.get(), true, false);
+            } else {
+                ImGui::TextDisabled("Model metadata is unavailable until Preview loads the asset.");
+            }
+        } else if (SelectedAssetKind == AssetKind::Image && previewing) {
+            if (PreviewImage) {
+                ImGui::Text("Dimensions: %ux%u", PreviewImage->Width(), PreviewImage->Height());
+                ImGui::Text("Mip levels: %u", PreviewImage->MipLevels());
+            } else {
+                ImGui::TextDisabled("Image metadata is unavailable because decoding failed.");
+            }
+        } else if (SelectedAssetKind == AssetKind::Audio && previewing) {
+            if (Audio && Audio->IsPreviewLoaded()) {
+                const float duration = Audio->PreviewDuration();
+                if (duration > 0.0f) ImGui::Text("Duration: %.3f s", duration);
+                else ImGui::TextDisabled("Duration: unavailable for this stream");
+                const char* state = Audio->IsPreviewPlaying() ? "Playing" :
+                    (Audio->IsPreviewPaused() ? "Paused" : "Stopped");
+                ImGui::Text("Transport: %s", state);
+            } else {
+                ImGui::TextDisabled("Audio metadata is unavailable because the stream did not load.");
+            }
+        }
+    }
+
     void BuildInspector() {
         if (!ImGui::Begin("Inspector", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoNav)) {
             ImGui::End();
@@ -1339,10 +1414,14 @@ struct Editor::Impl {
         case SelectionKind::Audio:
             DrawAudioInspector();
             break;
+        case SelectionKind::Asset:
+            DrawAssetInspector();
+            break;
         case SelectionKind::None:
         default: {
             ImGui::TextUnformatted("Scene / Project");
-            ImGui::TextDisabled("Select an object, light, camera or Audio in Hierarchy.");
+            ImGui::TextDisabled("Select an object, light, camera or Audio in Hierarchy,\n"
+                "or an asset in Asset Browser.");
             ImGui::TextDisabled("Scene: %s", CurrentScenePath.empty()
                 ? "untitled" : CurrentScenePath.generic_string().c_str());
             char script[1024]{};
@@ -1365,15 +1444,16 @@ struct Editor::Impl {
             ImGui::Text("Renderer targets: %.2f MiB", static_cast<double>(TargetBytes) / (1024.0 * 1024.0));
             ImGui::Text("Cached GPU assets: %.2f MiB", static_cast<double>(AssetBytes) / (1024.0 * 1024.0));
             ImGui::Text("Viewport request: %ux%u", RequestedWidth, RequestedHeight);
-            ImGui::Separator();
-            const ImVec4 statusColor = StatusError
-                ? ImVec4{1.0f, 0.35f, 0.30f, 1.0f} : ImVec4{0.45f, 0.80f, 0.55f, 1.0f};
-            ImGui::PushStyleColor(ImGuiCol_Text, statusColor);
-            ImGui::TextWrapped("%s", StatusMessage.c_str());
-            ImGui::PopStyleColor();
             break;
         }
         }
+        ImGui::Separator();
+        ImGui::TextUnformatted("Status");
+        const ImVec4 statusColor = StatusError
+            ? ImVec4{1.0f, 0.35f, 0.30f, 1.0f} : ImVec4{0.45f, 0.80f, 0.55f, 1.0f};
+        ImGui::PushStyleColor(ImGuiCol_Text, statusColor);
+        ImGui::TextWrapped("%s", StatusMessage.c_str());
+        ImGui::PopStyleColor();
         ImGui::End();
     }
 
@@ -1545,13 +1625,28 @@ struct Editor::Impl {
         PreviewCamera.AspectRatio = std::max(0.01f, aspectRatio);
     }
 
-    void OpenPreview(const std::filesystem::path& path, AssetKind kind) {
-        PreviewVisible = true;
-        PreviewPath = path;
-        PreviewKind = kind;
+    void ClosePreview() {
+        PreviewVisible = false;
         PreviewObject.reset();
         PreviewImage.reset();
         PreviewScene = Scene{};
+        PreviewPath.clear();
+        PreviewKind = AssetKind::File;
+        PreviewTime = 0.0f;
+        PreviewClipIndex = 0;
+        PreviewPlaying = false;
+        if (Audio) Audio->UnloadPreview();
+    }
+
+    void OpenPreview(const std::filesystem::path& path, AssetKind kind) {
+        if (!AssetCatalog::IsPreviewable(kind)) return;
+        ClosePreview();
+        PreviewVisible = true;
+        PreviewPath = path;
+        PreviewKind = kind;
+        SelectedAssetPath = path;
+        SelectedAssetKind = kind;
+        Select(SelectionKind::Asset);
         PreviewTime = 0.0f;
         PreviewClipIndex = 0;
         PreviewPlaying = true;
@@ -1563,7 +1658,17 @@ struct Editor::Impl {
             if (!PreviewImage) SetStatus("Could not decode image preview: " + path.string(), true);
             return;
         }
-        if (kind != AssetKind::Model || !Models || !Resources) return;
+        if (kind == AssetKind::Audio) {
+            if (!Audio || !Audio->LoadPreview(path)) {
+                SetStatus("Could not load audio preview (check the file and audio device): " +
+                    path.string(), true);
+            }
+            return;
+        }
+        if (!Models || !Resources) {
+            SetStatus("Model preview services are unavailable: " + path.string(), true);
+            return;
+        }
         auto loaded = Models->Load(path);
         if (!loaded) {
             SetStatus("Could not create model preview: " + path.string(), true);
@@ -1600,47 +1705,74 @@ struct Editor::Impl {
     }
 
     void BuildPreview() {
-        if (!ImGui::Begin("Preview", nullptr, ImGuiWindowFlags_NoCollapse |
-            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        if (!ImGui::Begin("Preview", nullptr, ImGuiWindowFlags_NoCollapse)) {
             ImGui::End();
             return;
         }
         if (!PreviewVisible) {
-            ImGui::TextDisabled("Double-click a model or image in Asset Browser.");
-            ImGui::TextDisabled("This panel stays visible beside the browser.");
-            ImGui::TextDisabled("Drag to orbit; use the wheel to zoom.");
+            ImGui::TextDisabled("Click a model, image or audio asset in Asset Browser.");
+            ImGui::TextDisabled("All asset types use this same Preview panel.");
+            ImGui::TextDisabled("Model view: drag to orbit; use the wheel to zoom.");
             ImGui::End();
             return;
         }
         if (ImGui::Button("Clear")) {
-            PreviewVisible = false;
-            PreviewObject.reset();
-            PreviewImage.reset();
+            ClosePreview();
             ImGui::End();
             return;
         }
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", PreviewPath.generic_string().c_str());
         if (PreviewKind == AssetKind::Image) {
             if (PreviewImage) {
                 const float imageWidth = static_cast<float>(PreviewImage->Width());
                 const float imageHeight = static_cast<float>(PreviewImage->Height());
                 const ImVec2 available = ImGui::GetContentRegionAvail();
                 const float maxWidth = std::max(32.0f, available.x);
-                const float maxHeight = std::max(32.0f, available.y - 54.0f);
+                const float maxHeight = std::max(32.0f, available.y);
                 const Vec2 fitted = FitSizeToBox(imageWidth, imageHeight, maxWidth, maxHeight);
-                ImGui::Image(TextureRef(PreviewImage->View()), {fitted.x, fitted.y});
-                ImGui::Text("%ux%u, %u mip(s)", PreviewImage->Width(), PreviewImage->Height(),
-                    PreviewImage->MipLevels());
-                if (ImGui::Button("Set as scene skybox")) {
-                    ActiveScene->SkyboxPath = ProjectRelativePath(PreviewPath);
-                    ActiveScene->SkyboxEnabled = true;
-                    Dirty = true;
-                    SetStatus("Skybox set to " + PreviewPath.filename().string());
+                if (fitted.x < available.x) {
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available.x - fitted.x) * 0.5f);
                 }
+                ImGui::Image(TextureRef(PreviewImage->View()), {fitted.x, fitted.y});
             } else {
-                ImGui::TextDisabled("Image is unavailable. See astra.log for decoder details.");
+                ImGui::TextDisabled("Image is unavailable. See Inspector status and astra.log.");
             }
+            ImGui::End();
+            return;
+        }
+
+        if (PreviewKind == AssetKind::Audio) {
+            const bool loaded = Audio && Audio->IsPreviewLoaded();
+            ImGui::BeginDisabled(!loaded);
+            if (ImGui::Button("Play") && Audio && !Audio->PlayPreview()) {
+                SetStatus("Could not play audio preview: " + PreviewPath.string(), true);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Pause") && Audio) Audio->PausePreview();
+            ImGui::SameLine();
+            if (ImGui::Button("Stop") && Audio) Audio->StopPreview();
+            ImGui::EndDisabled();
+            if (!loaded) {
+                ImGui::TextDisabled("Audio stream is unavailable. See Inspector status and astra.log.");
+                ImGui::End();
+                return;
+            }
+            const char* state = Audio->IsPreviewPlaying() ? "Playing" :
+                (Audio->IsPreviewPaused() ? "Paused" : "Stopped");
+            ImGui::Text("State: %s", state);
+            const float duration = Audio->PreviewDuration();
+            float time = Audio->PreviewTime();
+            ImGui::BeginDisabled(duration <= 0.0f);
+            if (ImGui::SliderFloat("Seek", &time, 0.0f, std::max(0.001f, duration))) {
+                Audio->SeekPreview(time);
+            }
+            ImGui::EndDisabled();
+            ImGui::Text("Time: %.3f / %.3f s", Audio->PreviewTime(), duration);
+            if (duration <= 0.0f) ImGui::TextDisabled("Duration and seeking are unavailable for this stream.");
+            float volume = Audio->PreviewVolume();
+            if (ImGui::SliderFloat("Volume", &volume, 0.0f, 1.0f)) {
+                Audio->SetPreviewVolume(volume);
+            }
+            ImGui::TextDisabled("Independent of scene music and simulation pause.");
             ImGui::End();
             return;
         }
@@ -1676,8 +1808,6 @@ struct Editor::Impl {
                     PreviewTime = PreviewObject->AnimationTime();
                 }
                 ImGui::TextDisabled("Time %.3f / %.3f s", PreviewTime, duration);
-            } else {
-                ImGui::TextDisabled("No animation clips in this model");
             }
             if (ImGui::Button("Reset view")) {
                 PreviewYaw = 0.65f;
@@ -1689,7 +1819,7 @@ struct Editor::Impl {
             const ImVec2 available = ImGui::GetContentRegionAvail();
             const ImVec2 imageSize = {
                 std::max(32.0f, std::min(1024.0f, std::floor(available.x))),
-                std::max(32.0f, std::min(1024.0f, std::floor(available.y - 54.0f)))
+                std::max(32.0f, std::min(1024.0f, std::floor(available.y)))
             };
             const auto width = static_cast<std::uint32_t>(imageSize.x);
             const auto height = static_cast<std::uint32_t>(imageSize.y);
@@ -1714,13 +1844,8 @@ struct Editor::Impl {
                     ImGui::SetTooltip("Drag to orbit; wheel to zoom; aspect %.3f", PreviewCamera.AspectRatio);
                 }
             }
-            ImGui::TextDisabled("%zu mesh(es), %zu material(s), %zu animation clip(s)",
-                model ? model->Meshes.size() : 0, model ? model->Materials.size() : 0,
-                model ? model->Animations.size() : 0);
-            if (model) DrawModelMetadata(*model, PreviewPath, PreviewObject.get(), false);
-            if (ImGui::Button("Place in Scene")) CreateModel(PreviewPath);
         } else {
-            ImGui::TextDisabled("Model preview is unavailable. See astra.log for import details.");
+            ImGui::TextDisabled("Model preview is unavailable. See Inspector status and astra.log.");
         }
         ImGui::End();
     }
@@ -1818,7 +1943,7 @@ struct Editor::Impl {
             }
         };
 
-        ImGui::BeginChild("AssetList", {0.0f, -58.0f}, true);
+        ImGui::BeginChild("AssetList", {0.0f, 0.0f}, true);
         const int columns = std::max(1, static_cast<int>(std::floor(
             std::max(1.0f, ImGui::GetContentRegionAvail().x) / 112.0f)));
         if (ImGui::BeginTable("AssetGrid", columns, ImGuiTableFlags_SizingStretchSame)) {
@@ -1851,18 +1976,23 @@ struct Editor::Impl {
                     thumbnail = DrawAssetTile(entry, display, tileMinimum, tileMaximum);
                 }
                 if (clicked) {
+                    const bool doubleClicked = ImGui::IsMouseDoubleClicked(0);
                     SelectedAssetPath = entry.FullPath;
                     SelectedAssetKind = entry.Kind;
-                    if (ImGui::IsMouseDoubleClicked(0)) {
-                        if (entry.Directory) {
+                    Select(SelectionKind::Asset);
+                    if (entry.Directory) {
+                        if (doubleClicked) {
                             AssetDirectory = relative;
                             SelectedAssetPath.clear();
-                        } else if (entry.Kind == AssetKind::Model || entry.Kind == AssetKind::Image) {
-                            OpenPreview(entry.FullPath, entry.Kind);
-                            PreviewVisible = true;
-                        } else if (entry.Kind == AssetKind::Scene) {
-                            RequestOpenScene(entry.FullPath);
+                            SelectedAssetKind = AssetKind::File;
+                            Select(SelectionKind::None);
                         }
+                    } else if (AssetCatalog::IsPreviewable(entry.Kind)) {
+                        // The first click already opened the preview. Do not reload
+                        // it again when the second click completes a double-click.
+                        if (!doubleClicked) OpenPreview(entry.FullPath, entry.Kind);
+                    } else if (entry.Kind == AssetKind::Scene && doubleClicked) {
+                        RequestOpenScene(entry.FullPath);
                     }
                 }
                 if (!entry.Directory && ImGui::BeginDragDropSource()) {
@@ -1875,15 +2005,20 @@ struct Editor::Impl {
                     const std::string kindName = AssetCatalog::KindName(entry.Kind);
                     const std::string typeAndSize = entry.Directory ? kindName :
                         kindName + " | " + FormatByteSize(entry.Size);
+                    std::string action = "Click to inspect";
+                    if (entry.Directory || entry.Kind == AssetKind::Scene) {
+                        action = "Click to inspect; double-click to open";
+                    } else if (AssetCatalog::IsPreviewable(entry.Kind)) {
+                        action = entry.Kind == AssetKind::Model ?
+                            "Click to preview; drag to Scene" : "Click to preview";
+                    }
                     if (thumbnail) {
-                        ImGui::SetTooltip("%s\n%s\n%ux%u texture\nDouble-click to preview",
+                        ImGui::SetTooltip("%s\n%s\n%ux%u texture\n%s",
                             typeAndSize.c_str(), entry.FullPath.generic_string().c_str(),
-                            thumbnail->Width(), thumbnail->Height());
+                            thumbnail->Width(), thumbnail->Height(), action.c_str());
                     } else {
                         ImGui::SetTooltip("%s\n%s\n%s", typeAndSize.c_str(),
-                            entry.FullPath.generic_string().c_str(),
-                            entry.Directory ? "Double-click to open" :
-                                "Double-click to preview/open; drag models to Scene");
+                            entry.FullPath.generic_string().c_str(), action.c_str());
                     }
                 }
                 ImGui::PopID();
@@ -1891,26 +2026,6 @@ struct Editor::Impl {
             ImGui::EndTable();
         }
         ImGui::EndChild();
-
-        const bool model = SelectedAssetKind == AssetKind::Model;
-        const bool image = SelectedAssetKind == AssetKind::Image;
-        if (model && ImGui::Button("Place in Scene") && !SelectedAssetPath.empty()) {
-            CreateModel(SelectedAssetPath);
-        }
-        if ((model || image) && ImGui::Button("Preview") && !SelectedAssetPath.empty()) {
-            OpenPreview(SelectedAssetPath, SelectedAssetKind);
-        }
-        if (model || image) ImGui::SameLine();
-        if (image && ImGui::Button("Set as Skybox") && !SelectedAssetPath.empty()) {
-            ActiveScene->SkyboxPath = ProjectRelativePath(SelectedAssetPath);
-            ActiveScene->SkyboxEnabled = true;
-            Dirty = true;
-        }
-        if (SelectedAssetKind == AssetKind::Scene && ImGui::Button("Open Scene") && !SelectedAssetPath.empty()) {
-            RequestOpenScene(SelectedAssetPath);
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", StatusMessage.c_str());
         ImGui::End();
     }
 

@@ -232,6 +232,10 @@ bool AudioSystem::IsPreviewPlaying() const {
     return m_impl && m_impl->PreviewInitialized && ma_sound_is_playing(&m_impl->Preview) == MA_TRUE;
 }
 
+bool AudioSystem::IsPreviewPaused() const {
+    return m_impl && m_impl->PreviewInitialized && m_impl->PreviewPaused;
+}
+
 float AudioSystem::PreviewTime() const {
     if (!m_impl || !m_impl->PreviewInitialized) return 0.0f;
     if (m_impl->PreviewPaused) return m_impl->PreviewPausedTime;

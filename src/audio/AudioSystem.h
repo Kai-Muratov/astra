@@ -38,6 +38,7 @@ public:
     void StopPreview();
     bool IsPreviewLoaded() const;
     bool IsPreviewPlaying() const;
+    bool IsPreviewPaused() const;
     float PreviewTime() const;
     float PreviewDuration() const;
     bool SeekPreview(float seconds);

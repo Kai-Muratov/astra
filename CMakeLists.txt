@@ -45,6 +45,8 @@ function(astra_add_portable_tests)
     target_compile_definitions(astra_audio_tests PRIVATE MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL)
     target_link_libraries(astra_audio_tests PRIVATE astra_math Threads::Threads ${CMAKE_DL_LIBS})
     if(WIN32)
+        target_compile_definitions(astra_audio_tests PRIVATE
+            NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
         target_link_libraries(astra_audio_tests PRIVATE winmm)
     endif()
     add_test(NAME astra_audio_tests COMMAND astra_audio_tests)
