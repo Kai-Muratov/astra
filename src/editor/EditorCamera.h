@@ -37,4 +37,24 @@ public:
         const EditorCameraSettings& settings = {});
 };
 
+class EditorCameraFlight {
+public:
+    void Start(const Camera& camera, const Vec3& center, float radius,
+        const EditorCameraSettings& settings = {}, float durationSeconds = 0.45f);
+    bool Update(Camera& camera, float deltaTime);
+    void Cancel() { m_active = false; }
+    bool Active() const { return m_active; }
+
+private:
+    Vec3 m_startPosition{};
+    Vec3 m_endPosition{};
+    Vec3 m_startForward{0.0f, 0.0f, -1.0f};
+    Vec3 m_endForward{0.0f, 0.0f, -1.0f};
+    float m_startLookDistance = 1.0f;
+    float m_endLookDistance = 1.0f;
+    float m_elapsed = 0.0f;
+    float m_duration = 0.45f;
+    bool m_active = false;
+};
+
 } // namespace astra

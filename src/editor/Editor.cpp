@@ -149,6 +149,7 @@ struct Editor::Impl {
     bool ViewportMouseOwner = false;
     int ActiveViewport = 0; // 0 = Scene/editor camera, 1 = Game/game camera
     Camera Cameras[2];
+    EditorCameraFlight CameraFlight;
     std::uint32_t RequestedWidth = 1280;
     std::uint32_t RequestedHeight = 720;
     ImVec2 ViewportOrigin{};
@@ -390,6 +391,7 @@ struct Editor::Impl {
     }
 
     void Select(SelectionKind kind, std::size_t index = kNoSelection) {
+        CameraFlight.Cancel();
         Selection = kind;
         SelectionIndex = index;
     }
@@ -718,9 +720,12 @@ struct Editor::Impl {
                 const auto& object = ActiveScene->Objects[index];
                 ImGui::PushID(static_cast<int>(index));
                 const char* name = object ? object->Name().c_str() : "<null>";
-                if (ImGui::Selectable(name, SelectionIs(SelectionKind::Object, index))) {
+                if (ImGui::Selectable(name, SelectionIs(SelectionKind::Object, index),
+                    ImGuiSelectableFlags_AllowDoubleClick)) {
                     Select(SelectionKind::Object, index);
+                    if (object && ImGui::IsMouseDoubleClicked(0)) FocusSelection(true);
                 }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Double-click to fly to %s", name);
                 ImGui::PopID();
             }
             ImGui::TreePop();
@@ -887,7 +892,7 @@ struct Editor::Impl {
                 IM_COL32(10, 14, 20, 190));
             drawList->AddText({origin.x + 12.0f, origin.y + 10.0f}, IM_COL32(220, 230, 240, 255), heading);
             const char* help = viewportIndex == 0
-                ? "WASD/QE move | RMB look | Alt+LMB orbit | MMB pan | Wheel zoom | F focus"
+                ? "WASD/QE move | RMB look | Alt+LMB orbit | MMB pan | Wheel zoom | F / double-click focus"
                 : "Game input: WASD move | LMB drag rotate | Space positional sound";
             const ImVec2 helpSize = ImGui::CalcTextSize(help);
             drawList->AddRectFilled(
@@ -1261,17 +1266,25 @@ struct Editor::Impl {
         return true;
     }
 
-    void FocusSelection() {
+    void FocusSelection(bool animated = false) {
         Vec3 center = Cameras[0].Target;
         float radius = 2.0f;
+        bool hasTarget = false;
         if (Selection == SelectionKind::Object && SelectionIndex < ActiveScene->Objects.size() &&
             ActiveScene->Objects[SelectionIndex]) {
-            ObjectBounds(*ActiveScene->Objects[SelectionIndex], center, radius);
+            hasTarget = ObjectBounds(*ActiveScene->Objects[SelectionIndex], center, radius);
         } else if (Selection == SelectionKind::PointLight && SelectionIndex < ActiveScene->PointLights.size()) {
             center = ActiveScene->PointLights[SelectionIndex].Position;
             radius = 1.0f;
+            hasTarget = true;
         }
-        EditorCameraController::Focus(Cameras[0], center, radius);
+        if (animated && !hasTarget) return;
+        if (animated) {
+            CameraFlight.Start(Cameras[0], center, radius);
+        } else {
+            CameraFlight.Cancel();
+            EditorCameraController::Focus(Cameras[0], center, radius);
+        }
     }
 
     bool ScreenRay(const ImVec2& mouse, Vec3& origin, Vec3& direction) const {
@@ -1319,34 +1332,48 @@ struct Editor::Impl {
     }
 
     void UpdateEditorCamera(bool mouseAllowed, bool keyboardAllowed) {
-        if (ActiveViewport != 0 || !DeviceInput) return;
+        if (!DeviceInput) return;
+        const bool editorViewport = ActiveViewport == 0;
         EditorCameraInput input;
         input.DeltaTime = FrameDelta;
-        const bool alt = keyboardAllowed && DeviceInput->IsKeyDown(VK_MENU);
-        if (mouseAllowed) {
-            // ImGui deltas are per render frame. DeviceInput deltas are
-            // accumulated for fixed-step Lua and must not be applied repeatedly
-            // by the editor on high-refresh-rate displays.
-            const ImVec2 delta = ImGui::GetIO().MouseDelta;
-            input.MouseDelta = {delta.x, delta.y};
-            input.WheelDelta = ImGui::GetIO().MouseWheel;
-            input.Fly = DeviceInput->IsMouseDown(1) && !alt;
-            input.Orbit = DeviceInput->IsMouseDown(0) && alt;
-            input.Pan = DeviceInput->IsMouseDown(2);
+        if (editorViewport) {
+            const bool alt = keyboardAllowed && DeviceInput->IsKeyDown(VK_MENU);
+            if (mouseAllowed) {
+                // ImGui deltas are per render frame. DeviceInput deltas are
+                // accumulated for fixed-step Lua and must not be applied repeatedly
+                // by the editor on high-refresh-rate displays.
+                const ImVec2 delta = ImGui::GetIO().MouseDelta;
+                input.MouseDelta = {delta.x, delta.y};
+                input.WheelDelta = ImGui::GetIO().MouseWheel;
+                input.Fly = DeviceInput->IsMouseDown(1) && !alt;
+                input.Orbit = DeviceInput->IsMouseDown(0) && alt;
+                input.Pan = DeviceInput->IsMouseDown(2);
+            }
+            if (keyboardAllowed) {
+                input.MoveForward = DeviceInput->IsKeyDown('W');
+                input.MoveBackward = DeviceInput->IsKeyDown('S');
+                input.MoveLeft = DeviceInput->IsKeyDown('A');
+                input.MoveRight = DeviceInput->IsKeyDown('D');
+                input.MoveDown = DeviceInput->IsKeyDown('Q');
+                input.MoveUp = DeviceInput->IsKeyDown('E');
+                input.Fast = DeviceInput->IsKeyDown(VK_SHIFT);
+            }
         }
-        if (keyboardAllowed) {
-            input.MoveForward = DeviceInput->IsKeyDown('W');
-            input.MoveBackward = DeviceInput->IsKeyDown('S');
-            input.MoveLeft = DeviceInput->IsKeyDown('A');
-            input.MoveRight = DeviceInput->IsKeyDown('D');
-            input.MoveDown = DeviceInput->IsKeyDown('Q');
-            input.MoveUp = DeviceInput->IsKeyDown('E');
-            input.Fast = DeviceInput->IsKeyDown(VK_SHIFT);
-        }
+
         const Vec3 oldPosition = Cameras[0].Position;
         const Vec3 oldTarget = Cameras[0].Target;
-        EditorCameraController::Update(Cameras[0], input);
-        if (keyboardAllowed && ImGui::IsKeyPressed(ImGuiKey_F, false)) FocusSelection();
+        const bool manualInput = input.Fly || input.Orbit || input.Pan || input.WheelDelta != 0.0f ||
+            input.MoveForward || input.MoveBackward || input.MoveLeft || input.MoveRight ||
+            input.MoveDown || input.MoveUp;
+        if (manualInput) CameraFlight.Cancel();
+        const bool focusPressed = editorViewport && keyboardAllowed &&
+            ImGui::IsKeyPressed(ImGuiKey_F, false);
+        if (focusPressed) FocusSelection();
+        if (CameraFlight.Active()) {
+            CameraFlight.Update(Cameras[0], FrameDelta);
+        } else if (editorViewport && !focusPressed) {
+            EditorCameraController::Update(Cameras[0], input);
+        }
         if (oldPosition.x != Cameras[0].Position.x || oldPosition.y != Cameras[0].Position.y ||
             oldPosition.z != Cameras[0].Position.z || oldTarget.x != Cameras[0].Target.x ||
             oldTarget.y != Cameras[0].Target.y || oldTarget.z != Cameras[0].Target.z) {
@@ -1664,6 +1691,9 @@ struct Editor::Impl {
         if (clickedViewport && ActiveViewport == 0 && ImGui::IsMouseClicked(0) &&
             DeviceInput && !DeviceInput->IsKeyDown(VK_MENU)) {
             PickObject(ImGui::GetMousePos());
+            if (ImGui::IsMouseDoubleClicked(0) && Selection == SelectionKind::Object) {
+                FocusSelection(true);
+            }
         }
         UpdateEditorCamera(mouseAllowed, keyboardAllowed);
         const bool gameViewport = ActiveViewport == 1;

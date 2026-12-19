@@ -79,6 +79,7 @@ void PrintHelp() {
         "  --no-audio                    Disable miniaudio initialization\n"
         "  --help                        Show this message\n"
         "Scene: WASD/QE move, RMB look, Alt+LMB orbit, MMB pan, wheel zoom, F focus.\n"
+        "Double-click an object in Scene or Hierarchy to fly the editor camera to it.\n"
         "Game: click the Game tab during Play; WASD/mouse/Space are sent to Lua.\n"
         "Stop pauses simulation, not rendering/UI. Exported Game.exe runs without editor UI.\n";
 }
