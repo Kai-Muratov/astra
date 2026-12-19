@@ -474,7 +474,7 @@ Mat4 Renderer::Impl::ComputeLightViewProjection(const Scene& scene) const {
     const float extent = std::max(0.5f, scene.Sun.ShadowExtent);
     const Mat4 projection = OrthographicRH(-extent, extent, -extent, extent,
         scene.Sun.ShadowNear, scene.Sun.ShadowFar);
-    return view * projection;
+    return projection * view;
 }
 
 LightKey Renderer::Impl::SelectLights(const Scene& scene, const Vec3& center, float radius) const {

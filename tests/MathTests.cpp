@@ -4,6 +4,7 @@
 #include <string>
 
 #include "core/Math.h"
+#include "scene/Camera.h"
 #include "scene/Frustum.h"
 
 namespace {
@@ -75,9 +76,30 @@ int main() {
     Expect(Near(normalMatrix.TransformVector({1, 1, 1}), {0.5f, 1.0f, 2.0f}),
         "normal matrix is inverse transpose");
 
-    const Frustum frustum(view * projection);
+    Camera camera;
+    camera.Position = {0.0f, 0.0f, -5.0f};
+    camera.Target = {0.0f, 0.0f, 0.0f};
+    camera.Up = {0.0f, 1.0f, 0.0f};
+    camera.FieldOfViewDegrees = 60.0f;
+    camera.AspectRatio = 16.0f / 9.0f;
+    camera.NearPlane = 0.1f;
+    camera.FarPlane = 100.0f;
+    const Mat4 viewProjection = camera.ViewProjection();
+    const Vec4 targetClip = viewProjection.Transform({0.0f, 0.0f, 0.0f, 1.0f});
+    Expect(targetClip.w > 0.0f, "camera target has positive clip w");
+    Expect(Near(targetClip.x / targetClip.w, 0.0f) && Near(targetClip.y / targetClip.w, 0.0f),
+        "view-projection centers the camera target");
+    Expect(targetClip.z / targetClip.w >= 0.0f && targetClip.z / targetClip.w <= 1.0f,
+        "view-projection keeps the camera target inside DirectX depth range");
+    const Vec4 targetNearClip = viewProjection.Transform({0.0f, 0.0f, -4.9f, 1.0f});
+    const Vec4 targetFarClip = viewProjection.Transform({0.0f, 0.0f, 95.0f, 1.0f});
+    Expect(Near(targetNearClip.z / targetNearClip.w, 0.0f), "view-projection maps the near plane to zero");
+    Expect(Near(targetFarClip.z / targetFarClip.w, 1.0f), "view-projection maps the far plane to one");
+
+    const Frustum frustum(viewProjection);
     Expect(frustum.Intersects({0.0f, 0.0f, 0.0f}, 0.5f), "frustum contains visible sphere");
-    Expect(!frustum.Intersects({0.0f, 0.0f, 20.0f}, 0.5f), "frustum rejects sphere behind camera");
+    Expect(frustum.Intersects({0.0f, 0.0f, 20.0f}, 0.5f), "frustum contains distant sphere in front of camera");
+    Expect(!frustum.Intersects({0.0f, 0.0f, -6.0f}, 0.5f), "frustum rejects sphere behind camera");
     Expect(!frustum.Intersects({100.0f, 0.0f, 0.0f}, 0.5f), "frustum rejects off-axis sphere");
 
     const Quat halfTurn = FromAxisAngle({0.0f, 1.0f, 0.0f}, kPi);
