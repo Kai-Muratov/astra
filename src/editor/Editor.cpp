@@ -16,11 +16,14 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "audio/AudioSystem.h"
 #include "editor/AssetCatalog.h"
 #include "editor/GameExporter.h"
+#include "editor/ViewportMath.h"
 #include "core/FileSystem.h"
 #include "core/Input.h"
 #include "core/Window.h"
@@ -53,7 +56,7 @@ ImTextureRef TextureRef(ID3D11ShaderResourceView* view) {
 bool ProjectToScreen(const Camera& camera, const Vec3& world,
     const ImVec2& origin, const ImVec2& size, ImVec2& result) {
     const Vec4 clip = camera.ViewProjection().Transform({world, 1.0f});
-    if (clip.w <= 0.0001f) return false;
+    if (clip.w <= 0.0001f || clip.z < 0.0f) return false;
     const float inverseW = 1.0f / clip.w;
     const float x = clip.x * inverseW;
     const float y = clip.y * inverseW;
@@ -92,6 +95,96 @@ void DrawTextureInfo(const char* label, const std::shared_ptr<Texture>& texture)
     }
 }
 
+ImVec4 AssetIconColor(AssetKind kind) {
+    switch (kind) {
+    case AssetKind::Directory: return {0.95f, 0.68f, 0.25f, 1.0f};
+    case AssetKind::Model: return {0.95f, 0.52f, 0.25f, 1.0f};
+    case AssetKind::Image: return {0.30f, 0.80f, 0.55f, 1.0f};
+    case AssetKind::Scene: return {0.35f, 0.60f, 0.95f, 1.0f};
+    case AssetKind::Script: return {0.72f, 0.50f, 0.90f, 1.0f};
+    case AssetKind::Material: return {0.90f, 0.45f, 0.65f, 1.0f};
+    case AssetKind::Audio: return {0.25f, 0.75f, 0.80f, 1.0f};
+    case AssetKind::File:
+    default: return {0.60f, 0.65f, 0.70f, 1.0f};
+    }
+}
+
+const char* AssetIconLabel(AssetKind kind) {
+    switch (kind) {
+    case AssetKind::Model: return "3D";
+    case AssetKind::Image: return "IMG";
+    case AssetKind::Scene: return "SCN";
+    case AssetKind::Script: return "LUA";
+    case AssetKind::Material: return "MAT";
+    case AssetKind::Audio: return "WAV";
+    case AssetKind::File: return "FILE";
+    case AssetKind::Directory:
+    default: return "";
+    }
+}
+
+void DrawAssetTypeIcon(AssetKind kind, ImDrawList* drawList,
+    const ImVec2& minimum, const ImVec2& maximum) {
+    const ImVec4 tint = AssetIconColor(kind);
+    const ImVec2 center{(minimum.x + maximum.x) * 0.5f, (minimum.y + maximum.y) * 0.5f};
+    const float side = std::max(12.0f, std::min(maximum.x - minimum.x, maximum.y - minimum.y) * 0.82f);
+    const ImVec2 iconMinimum{center.x - side * 0.5f, center.y - side * 0.5f};
+    const ImVec2 iconMaximum{center.x + side * 0.5f, center.y + side * 0.5f};
+    const ImU32 fill = ImGui::GetColorU32({tint.x * 0.20f, tint.y * 0.20f, tint.z * 0.20f, 0.95f});
+    const ImU32 border = ImGui::GetColorU32(tint);
+    drawList->AddRectFilled(iconMinimum, iconMaximum, fill, 5.0f);
+    drawList->AddRect(iconMinimum, iconMaximum, border, 5.0f, 1.0f);
+
+    if (kind == AssetKind::Directory) {
+        const float width = side * 0.68f;
+        const float height = side * 0.46f;
+        const ImVec2 folderMinimum{center.x - width * 0.5f, center.y - height * 0.42f};
+        const ImVec2 folderMaximum{center.x + width * 0.5f, center.y + height * 0.58f};
+        drawList->AddRectFilled({folderMinimum.x, folderMinimum.y - side * 0.10f},
+            {folderMinimum.x + width * 0.46f, folderMinimum.y + side * 0.08f}, border, 2.0f);
+        drawList->AddRectFilled(folderMinimum, folderMaximum, border, 2.0f);
+        return;
+    }
+
+    const char* label = AssetIconLabel(kind);
+    const ImVec2 textSize = ImGui::CalcTextSize(label);
+    drawList->AddText({center.x - textSize.x * 0.5f, center.y - textSize.y * 0.5f},
+        IM_COL32(235, 240, 245, 255), label);
+}
+
+struct ModelMetadata {
+    std::size_t Nodes = 0;
+    std::size_t Meshes = 0;
+    std::size_t Primitives = 0;
+    std::size_t Vertices = 0;
+    std::size_t Triangles = 0;
+    std::size_t Materials = 0;
+    std::size_t Skins = 0;
+    std::size_t Joints = 0;
+    std::size_t Animations = 0;
+    std::uint64_t MeshBytes = 0;
+};
+
+ModelMetadata CalculateModelMetadata(const Model& model) {
+    ModelMetadata metadata;
+    metadata.Nodes = model.Nodes.size();
+    metadata.Meshes = model.Meshes.size();
+    metadata.Materials = model.Materials.size();
+    metadata.Skins = model.Skins.size();
+    metadata.Animations = model.Animations.size();
+    for (const auto& mesh : model.Meshes) {
+        if (!mesh.Gpu) continue;
+        metadata.Primitives += mesh.Gpu->Primitives().size();
+        metadata.Vertices += mesh.Gpu->VertexCount();
+        metadata.MeshBytes += mesh.Gpu->MemoryBytes();
+        for (const auto& primitive : mesh.Gpu->Primitives()) {
+            metadata.Triangles += primitive.IndexCount / 3u;
+        }
+    }
+    for (const auto& skin : model.Skins) metadata.Joints += skin.Joints.size();
+    return metadata;
+}
+
 } // namespace
 
 struct Editor::Impl {
@@ -109,6 +202,8 @@ struct Editor::Impl {
     MaterialSystem* Materials = nullptr;
 
     AssetCatalog Catalog;
+    std::unordered_map<std::string, std::shared_ptr<Texture>> AssetThumbnails;
+    std::unordered_set<std::string> AssetThumbnailFailures;
     std::filesystem::path ProjectRoot;
     std::filesystem::path CurrentScenePath;
     std::filesystem::path AssetDirectory;
@@ -134,6 +229,7 @@ struct Editor::Impl {
     float PreviewTime = 0.0f;
     float PreviewYaw = 0.65f;
     float PreviewPitch = 0.35f;
+    float PreviewDistance = 4.5f;
 
     bool ContextCreated = false;
     bool Win32Initialized = false;
@@ -148,6 +244,7 @@ struct Editor::Impl {
     bool ViewportMouseOwner = false;
     int ActiveViewport = 0; // 0 = Scene/editor camera, 1 = Game/game camera
     Camera Cameras[2];
+    EditorCameraFlight CameraFlight;
     std::uint32_t RequestedWidth = 1280;
     std::uint32_t RequestedHeight = 720;
     ImVec2 ViewportOrigin{};
@@ -249,6 +346,8 @@ struct Editor::Impl {
     }
 
     void Shutdown() {
+        AssetThumbnails.clear();
+        AssetThumbnailFailures.clear();
         PreviewObject.reset();
         PreviewImage.reset();
         PreviewRenderer.reset();
@@ -324,13 +423,16 @@ struct Editor::Impl {
             ImGuiID center = 0;
             ImGuiID bottom = 0;
             ImGui::DockBuilderSplitNode(centerAndBottom, ImGuiDir_Down, 0.30f, &bottom, &center);
+            ImGuiID assets = 0;
+            ImGuiID preview = 0;
+            ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.68f, &assets, &preview);
 
             ImGui::DockBuilderDockWindow("Toolbar", toolbar);
             ImGui::DockBuilderDockWindow("Hierarchy", hierarchy);
             ImGui::DockBuilderDockWindow("Inspector", inspector);
             ImGui::DockBuilderDockWindow("Scene / Game", center);
-            ImGui::DockBuilderDockWindow("Asset Browser", bottom);
-            ImGui::DockBuilderDockWindow("Preview", bottom);
+            ImGui::DockBuilderDockWindow("Asset Browser", assets);
+            ImGui::DockBuilderDockWindow("Preview", preview);
             ImGui::DockBuilderFinish(dockspaceId);
             LayoutInitialized = true;
         }
@@ -389,6 +491,7 @@ struct Editor::Impl {
     }
 
     void Select(SelectionKind kind, std::size_t index = kNoSelection) {
+        CameraFlight.Cancel();
         Selection = kind;
         SelectionIndex = index;
     }
@@ -717,9 +820,12 @@ struct Editor::Impl {
                 const auto& object = ActiveScene->Objects[index];
                 ImGui::PushID(static_cast<int>(index));
                 const char* name = object ? object->Name().c_str() : "<null>";
-                if (ImGui::Selectable(name, SelectionIs(SelectionKind::Object, index))) {
+                if (ImGui::Selectable(name, SelectionIs(SelectionKind::Object, index),
+                    ImGuiSelectableFlags_AllowDoubleClick)) {
                     Select(SelectionKind::Object, index);
+                    if (object && ImGui::IsMouseDoubleClicked(0)) FocusSelection(true);
                 }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Double-click to fly to %s", name);
                 ImGui::PopID();
             }
             ImGui::TreePop();
@@ -770,21 +876,37 @@ struct Editor::Impl {
     void DrawGrid(const Camera& camera, const ImVec2& origin, const ImVec2& size) {
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         ImGui::PushClipRect(origin, {origin.x + size.x, origin.y + size.y}, true);
-        for (int line = -10; line <= 10; ++line) {
-            const float coordinate = static_cast<float>(line);
+        const Mat4 view = camera.View();
+        auto drawLine = [&](Vec3 start, Vec3 end, ImU32 color, float thickness) {
+            // Clip in view space before projecting. Otherwise one endpoint
+            // behind the camera invalidates the entire grid line.
+            if (!ClipLineToNearPlane(view, camera.NearPlane, start, end)) return;
             ImVec2 a = {};
             ImVec2 b = {};
-            const bool major = line == 0;
-            const ImU32 color = major ? IM_COL32(110, 100, 75, 150) : IM_COL32(75, 85, 95, 90);
-            if (ProjectToScreen(camera, {coordinate, 0.015f, -10.0f}, origin, size, a) &&
-                ProjectToScreen(camera, {coordinate, 0.015f, 10.0f}, origin, size, b)) {
-                drawList->AddLine(a, b, color, major ? 1.5f : 1.0f);
+            if (ProjectToScreen(camera, start, origin, size, a) &&
+                ProjectToScreen(camera, end, origin, size, b)) {
+                drawList->AddLine(a, b, color, thickness);
             }
-            const ImU32 zColor = major ? IM_COL32(75, 100, 140, 150) : IM_COL32(75, 85, 95, 90);
-            if (ProjectToScreen(camera, {-10.0f, 0.015f, coordinate}, origin, size, a) &&
-                ProjectToScreen(camera, {10.0f, 0.015f, coordinate}, origin, size, b)) {
-                drawList->AddLine(a, b, zColor, major ? 1.5f : 1.0f);
-            }
+        };
+
+        constexpr float extent = 20.0f;
+        for (int line = -20; line <= 20; ++line) {
+            if (line == 0) continue; // World axes are drawn separately below.
+            const float coordinate = static_cast<float>(line);
+            const bool major = line % 5 == 0;
+            const ImU32 color = major ? IM_COL32(105, 115, 125, 135) : IM_COL32(75, 85, 95, 80);
+            const float thickness = major ? 1.25f : 1.0f;
+            drawLine({coordinate, 0.015f, -extent}, {coordinate, 0.015f, extent}, color, thickness);
+            drawLine({-extent, 0.015f, coordinate}, {extent, 0.015f, coordinate}, color, thickness);
+        }
+        drawLine({-extent, 0.02f, 0.0f}, {extent, 0.02f, 0.0f}, IM_COL32(220, 85, 85, 220), 2.0f);
+        drawLine({0.0f, 0.02f, -extent}, {0.0f, 0.02f, extent}, IM_COL32(75, 140, 235, 220), 2.0f);
+        ImVec2 axisLabel = {};
+        if (ProjectToScreen(camera, {extent, 0.02f, 0.0f}, origin, size, axisLabel)) {
+            drawList->AddText({axisLabel.x + 4.0f, axisLabel.y - 14.0f}, IM_COL32(240, 110, 110, 255), "X");
+        }
+        if (ProjectToScreen(camera, {0.0f, 0.02f, extent}, origin, size, axisLabel)) {
+            drawList->AddText({axisLabel.x + 4.0f, axisLabel.y - 14.0f}, IM_COL32(110, 165, 255, 255), "Z");
         }
         ImGui::PopClipRect();
     }
@@ -870,7 +992,7 @@ struct Editor::Impl {
                 IM_COL32(10, 14, 20, 190));
             drawList->AddText({origin.x + 12.0f, origin.y + 10.0f}, IM_COL32(220, 230, 240, 255), heading);
             const char* help = viewportIndex == 0
-                ? "WASD/QE move | RMB look | Alt+LMB orbit | MMB pan | Wheel zoom | F focus"
+                ? "WASD/QE move | RMB look | Alt+LMB orbit | MMB pan | Wheel zoom | F / double-click focus"
                 : "Game input: WASD move | LMB drag rotate | Space positional sound";
             const ImVec2 helpSize = ImGui::CalcTextSize(help);
             drawList->AddRectFilled(
@@ -963,6 +1085,56 @@ struct Editor::Impl {
         material.AlphaCutoff = Saturate(material.AlphaCutoff);
     }
 
+    void DrawModelMetadata(const Model& model, const std::filesystem::path& source,
+        const SceneObject* object, bool defaultOpen) {
+        const ImGuiTreeNodeFlags flags = defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+        if (!ImGui::CollapsingHeader("Model metadata", flags)) return;
+        const ModelMetadata metadata = CalculateModelMetadata(model);
+        ImGui::TextDisabled("Nodes: %zu | Meshes: %zu | Primitives: %zu",
+            metadata.Nodes, metadata.Meshes, metadata.Primitives);
+        ImGui::TextDisabled("Vertices: %zu | Triangles: %zu", metadata.Vertices, metadata.Triangles);
+        ImGui::TextDisabled("Materials: %zu | Skins: %zu | Joints: %zu",
+            metadata.Materials, metadata.Skins, metadata.Joints);
+        const std::string meshBytes = FormatByteSize(metadata.MeshBytes);
+        ImGui::TextDisabled("Animation clips: %zu | Mesh GPU memory: %s",
+            metadata.Animations, meshBytes.c_str());
+
+        if (source.empty()) {
+            ImGui::TextDisabled("Source: procedural geometry");
+        } else {
+            ImGui::TextDisabled("Source: %s", source.generic_string().c_str());
+            std::error_code code;
+            const std::filesystem::path resolved = ResolveProjectPath(source);
+            const std::uintmax_t size = std::filesystem::file_size(resolved, code);
+            if (!code) {
+                const std::string fileSize = FormatByteSize(static_cast<std::uint64_t>(size));
+                ImGui::TextDisabled("File size: %s", fileSize.c_str());
+            } else {
+                ImGui::TextDisabled("File size: unavailable (%s)", code.message().c_str());
+            }
+        }
+        if (object) {
+            Vec3 center{};
+            float radius = 0.0f;
+            if (ObjectBounds(*object, center, radius)) {
+                ImGui::TextDisabled("World bounds center: %.3f, %.3f, %.3f", center.x, center.y, center.z);
+                ImGui::TextDisabled("World bounds radius: %.3f", radius);
+            }
+        }
+        if (!model.Animations.empty()) {
+            ImGui::TextDisabled("Clip details:");
+            const std::size_t visibleClips = std::min<std::size_t>(model.Animations.size(), 8);
+            for (std::size_t index = 0; index < visibleClips; ++index) {
+                const auto& clip = model.Animations[index];
+                ImGui::TextDisabled("  %s | %.3f s | %zu channel(s)",
+                    clip.Name.empty() ? "<unnamed>" : clip.Name.c_str(), clip.Duration, clip.Channels.size());
+            }
+            if (visibleClips < model.Animations.size()) {
+                ImGui::TextDisabled("  ... %zu more clip(s)", model.Animations.size() - visibleClips);
+            }
+        }
+    }
+
     void DrawObjectInspector(SceneObject& object) {
         char name[256]{};
         std::snprintf(name, sizeof(name), "%s", object.Name().c_str());
@@ -974,7 +1146,6 @@ struct Editor::Impl {
                 Dirty = true;
             }
         }
-        if (!object.SourcePath.empty()) ImGui::TextDisabled("Source: %s", object.SourcePath.generic_string().c_str());
         ImGui::Checkbox("Visible", &object.Visible);
         ImGui::Checkbox("Casts shadow", &object.CastsShadow);
         Vec3 position = object.GetPosition();
@@ -989,6 +1160,7 @@ struct Editor::Impl {
         if (ImGui::ColorEdit4("Object tint", &tint.x)) object.SetTint(tint);
 
         const auto& model = object.GetModel();
+        if (model) DrawModelMetadata(*model, object.SourcePath, &object, true);
         if (model && !model->Animations.empty() &&
             ImGui::CollapsingHeader("Animations", ImGuiTreeNodeFlags_DefaultOpen)) {
             for (std::size_t index = 0; index < model->Animations.size(); ++index) {
@@ -1244,17 +1416,25 @@ struct Editor::Impl {
         return true;
     }
 
-    void FocusSelection() {
+    void FocusSelection(bool animated = false) {
         Vec3 center = Cameras[0].Target;
         float radius = 2.0f;
+        bool hasTarget = false;
         if (Selection == SelectionKind::Object && SelectionIndex < ActiveScene->Objects.size() &&
             ActiveScene->Objects[SelectionIndex]) {
-            ObjectBounds(*ActiveScene->Objects[SelectionIndex], center, radius);
+            hasTarget = ObjectBounds(*ActiveScene->Objects[SelectionIndex], center, radius);
         } else if (Selection == SelectionKind::PointLight && SelectionIndex < ActiveScene->PointLights.size()) {
             center = ActiveScene->PointLights[SelectionIndex].Position;
             radius = 1.0f;
+            hasTarget = true;
         }
-        EditorCameraController::Focus(Cameras[0], center, radius);
+        if (animated && !hasTarget) return;
+        if (animated) {
+            CameraFlight.Start(Cameras[0], center, radius);
+        } else {
+            CameraFlight.Cancel();
+            EditorCameraController::Focus(Cameras[0], center, radius);
+        }
     }
 
     bool ScreenRay(const ImVec2& mouse, Vec3& origin, Vec3& direction) const {
@@ -1302,34 +1482,48 @@ struct Editor::Impl {
     }
 
     void UpdateEditorCamera(bool mouseAllowed, bool keyboardAllowed) {
-        if (ActiveViewport != 0 || !DeviceInput) return;
+        if (!DeviceInput) return;
+        const bool editorViewport = ActiveViewport == 0;
         EditorCameraInput input;
         input.DeltaTime = FrameDelta;
-        const bool alt = keyboardAllowed && DeviceInput->IsKeyDown(VK_MENU);
-        if (mouseAllowed) {
-            // ImGui deltas are per render frame. DeviceInput deltas are
-            // accumulated for fixed-step Lua and must not be applied repeatedly
-            // by the editor on high-refresh-rate displays.
-            const ImVec2 delta = ImGui::GetIO().MouseDelta;
-            input.MouseDelta = {delta.x, delta.y};
-            input.WheelDelta = ImGui::GetIO().MouseWheel;
-            input.Fly = DeviceInput->IsMouseDown(1) && !alt;
-            input.Orbit = DeviceInput->IsMouseDown(0) && alt;
-            input.Pan = DeviceInput->IsMouseDown(2);
+        if (editorViewport) {
+            const bool alt = keyboardAllowed && DeviceInput->IsKeyDown(VK_MENU);
+            if (mouseAllowed) {
+                // ImGui deltas are per render frame. DeviceInput deltas are
+                // accumulated for fixed-step Lua and must not be applied repeatedly
+                // by the editor on high-refresh-rate displays.
+                const ImVec2 delta = ImGui::GetIO().MouseDelta;
+                input.MouseDelta = {delta.x, delta.y};
+                input.WheelDelta = ImGui::GetIO().MouseWheel;
+                input.Fly = DeviceInput->IsMouseDown(1) && !alt;
+                input.Orbit = DeviceInput->IsMouseDown(0) && alt;
+                input.Pan = DeviceInput->IsMouseDown(2);
+            }
+            if (keyboardAllowed) {
+                input.MoveForward = DeviceInput->IsKeyDown('W');
+                input.MoveBackward = DeviceInput->IsKeyDown('S');
+                input.MoveLeft = DeviceInput->IsKeyDown('A');
+                input.MoveRight = DeviceInput->IsKeyDown('D');
+                input.MoveDown = DeviceInput->IsKeyDown('Q');
+                input.MoveUp = DeviceInput->IsKeyDown('E');
+                input.Fast = DeviceInput->IsKeyDown(VK_SHIFT);
+            }
         }
-        if (keyboardAllowed) {
-            input.MoveForward = DeviceInput->IsKeyDown('W');
-            input.MoveBackward = DeviceInput->IsKeyDown('S');
-            input.MoveLeft = DeviceInput->IsKeyDown('A');
-            input.MoveRight = DeviceInput->IsKeyDown('D');
-            input.MoveDown = DeviceInput->IsKeyDown('Q');
-            input.MoveUp = DeviceInput->IsKeyDown('E');
-            input.Fast = DeviceInput->IsKeyDown(VK_SHIFT);
-        }
+
         const Vec3 oldPosition = Cameras[0].Position;
         const Vec3 oldTarget = Cameras[0].Target;
-        EditorCameraController::Update(Cameras[0], input);
-        if (keyboardAllowed && ImGui::IsKeyPressed(ImGuiKey_F, false)) FocusSelection();
+        const bool manualInput = input.Fly || input.Orbit || input.Pan || input.WheelDelta != 0.0f ||
+            input.MoveForward || input.MoveBackward || input.MoveLeft || input.MoveRight ||
+            input.MoveDown || input.MoveUp;
+        if (manualInput) CameraFlight.Cancel();
+        const bool focusPressed = editorViewport && keyboardAllowed &&
+            ImGui::IsKeyPressed(ImGuiKey_F, false);
+        if (focusPressed) FocusSelection();
+        if (CameraFlight.Active()) {
+            CameraFlight.Update(Cameras[0], FrameDelta);
+        } else if (editorViewport && !focusPressed) {
+            EditorCameraController::Update(Cameras[0], input);
+        }
         if (oldPosition.x != Cameras[0].Position.x || oldPosition.y != Cameras[0].Position.y ||
             oldPosition.z != Cameras[0].Position.z || oldTarget.x != Cameras[0].Target.x ||
             oldTarget.y != Cameras[0].Target.y || oldTarget.z != Cameras[0].Target.z) {
@@ -1337,19 +1531,18 @@ struct Editor::Impl {
         }
     }
 
-    void UpdatePreviewCamera() {
-        const float distance = 4.5f;
-        const float horizontal = distance * std::cos(PreviewPitch);
+    void UpdatePreviewCamera(float aspectRatio) {
+        const float horizontal = PreviewDistance * std::cos(PreviewPitch);
         PreviewCamera.Position = {
             horizontal * std::sin(PreviewYaw),
-            distance * std::sin(PreviewPitch),
+            PreviewDistance * std::sin(PreviewPitch),
             horizontal * std::cos(PreviewYaw)};
         PreviewCamera.Target = {};
         PreviewCamera.Up = {0.0f, 1.0f, 0.0f};
         PreviewCamera.FieldOfViewDegrees = 45.0f;
         PreviewCamera.NearPlane = 0.01f;
         PreviewCamera.FarPlane = 100.0f;
-        PreviewCamera.AspectRatio = 1.0f;
+        PreviewCamera.AspectRatio = std::max(0.01f, aspectRatio);
     }
 
     void OpenPreview(const std::filesystem::path& path, AssetKind kind) {
@@ -1362,6 +1555,9 @@ struct Editor::Impl {
         PreviewTime = 0.0f;
         PreviewClipIndex = 0;
         PreviewPlaying = true;
+        PreviewYaw = 0.65f;
+        PreviewPitch = 0.35f;
+        PreviewDistance = 4.5f;
         if (kind == AssetKind::Image) {
             PreviewImage = Resources ? Resources->LoadTexture(path, true) : nullptr;
             if (!PreviewImage) SetStatus("Could not decode image preview: " + path.string(), true);
@@ -1400,29 +1596,40 @@ struct Editor::Impl {
             PreviewRenderer->Initialize(*Gfx, *Resources, 512);
             PreviewRenderer->Resize(384, 384);
         }
-        UpdatePreviewCamera();
+        UpdatePreviewCamera(1.0f);
     }
 
     void BuildPreview() {
-        if (!ImGui::Begin("Preview", nullptr, ImGuiWindowFlags_NoCollapse)) {
+        if (!ImGui::Begin("Preview", nullptr, ImGuiWindowFlags_NoCollapse |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImGui::End();
             return;
         }
         if (!PreviewVisible) {
             ImGui::TextDisabled("Double-click a model or image in Asset Browser.");
-            ImGui::TextDisabled("FBX/glTF animation clips can be played and scrubbed here.");
+            ImGui::TextDisabled("This panel stays visible beside the browser.");
+            ImGui::TextDisabled("Drag to orbit; use the wheel to zoom.");
             ImGui::End();
             return;
         }
-        if (ImGui::Button("Close")) PreviewVisible = false;
+        if (ImGui::Button("Clear")) {
+            PreviewVisible = false;
+            PreviewObject.reset();
+            PreviewImage.reset();
+            ImGui::End();
+            return;
+        }
         ImGui::SameLine();
         ImGui::TextDisabled("%s", PreviewPath.generic_string().c_str());
         if (PreviewKind == AssetKind::Image) {
             if (PreviewImage) {
-                const float aspect = static_cast<float>(PreviewImage->Width()) /
-                    std::max(1u, PreviewImage->Height());
-                const float width = std::max(64.0f, std::min(384.0f, ImGui::GetContentRegionAvail().x));
-                ImGui::Image(TextureRef(PreviewImage->View()), {width, width / aspect});
+                const float imageWidth = static_cast<float>(PreviewImage->Width());
+                const float imageHeight = static_cast<float>(PreviewImage->Height());
+                const ImVec2 available = ImGui::GetContentRegionAvail();
+                const float maxWidth = std::max(32.0f, available.x);
+                const float maxHeight = std::max(32.0f, available.y - 54.0f);
+                const Vec2 fitted = FitSizeToBox(imageWidth, imageHeight, maxWidth, maxHeight);
+                ImGui::Image(TextureRef(PreviewImage->View()), {fitted.x, fitted.y});
                 ImGui::Text("%ux%u, %u mip(s)", PreviewImage->Width(), PreviewImage->Height(),
                     PreviewImage->MipLevels());
                 if (ImGui::Button("Set as scene skybox")) {
@@ -1472,26 +1679,95 @@ struct Editor::Impl {
             } else {
                 ImGui::TextDisabled("No animation clips in this model");
             }
-            UpdatePreviewCamera();
+            if (ImGui::Button("Reset view")) {
+                PreviewYaw = 0.65f;
+                PreviewPitch = 0.35f;
+                PreviewDistance = 4.5f;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("LMB orbit / wheel zoom");
+            const ImVec2 available = ImGui::GetContentRegionAvail();
+            const ImVec2 imageSize = {
+                std::max(32.0f, std::min(1024.0f, std::floor(available.x))),
+                std::max(32.0f, std::min(1024.0f, std::floor(available.y - 54.0f)))
+            };
+            const auto width = static_cast<std::uint32_t>(imageSize.x);
+            const auto height = static_cast<std::uint32_t>(imageSize.y);
+            if (PreviewRenderer->OutputWidth() != width || PreviewRenderer->OutputHeight() != height) {
+                PreviewRenderer->Resize(width, height);
+            }
+            UpdatePreviewCamera(imageSize.x / imageSize.y);
             PreviewRenderer->Render(PreviewScene, PreviewCamera, 1.0f,
                 static_cast<float>(ImGui::GetTime()));
             if (PreviewRenderer->Output()) {
-                ImGui::Image(TextureRef(PreviewRenderer->Output()), {256.0f, 256.0f});
+                ImGui::Image(TextureRef(PreviewRenderer->Output()), imageSize);
                 if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(0)) {
                     const ImVec2 delta = ImGui::GetIO().MouseDelta;
                     PreviewYaw -= delta.x * 0.008f;
                     PreviewPitch = std::max(-1.35f, std::min(1.35f, PreviewPitch + delta.y * 0.008f));
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drag to orbit the preview camera");
+                if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0.0f) {
+                    PreviewDistance = std::max(1.8f, std::min(40.0f,
+                        PreviewDistance * std::pow(0.9f, ImGui::GetIO().MouseWheel)));
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Drag to orbit; wheel to zoom; aspect %.3f", PreviewCamera.AspectRatio);
+                }
             }
             ImGui::TextDisabled("%zu mesh(es), %zu material(s), %zu animation clip(s)",
                 model ? model->Meshes.size() : 0, model ? model->Materials.size() : 0,
                 model ? model->Animations.size() : 0);
+            if (model) DrawModelMetadata(*model, PreviewPath, PreviewObject.get(), false);
             if (ImGui::Button("Place in Scene")) CreateModel(PreviewPath);
         } else {
             ImGui::TextDisabled("Model preview is unavailable. See astra.log for import details.");
         }
         ImGui::End();
+    }
+
+    std::shared_ptr<Texture> GetAssetThumbnail(const AssetEntry& entry) {
+        if (entry.Kind != AssetKind::Image || !Resources) return nullptr;
+        const std::string key = entry.FullPath.lexically_normal().generic_string();
+        if (const auto found = AssetThumbnails.find(key); found != AssetThumbnails.end()) {
+            return found->second;
+        }
+        if (AssetThumbnailFailures.find(key) != AssetThumbnailFailures.end()) return nullptr;
+        auto texture = Resources->LoadTexture(entry.FullPath, true);
+        if (!texture) {
+            AssetThumbnailFailures.insert(key);
+            return nullptr;
+        }
+        AssetThumbnails.emplace(key, texture);
+        return texture;
+    }
+
+    std::shared_ptr<Texture> DrawAssetTile(const AssetEntry& entry, const std::string& display,
+        const ImVec2& minimum, const ImVec2& maximum) {
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImVec2 iconMinimum{minimum.x + 5.0f, minimum.y + 4.0f};
+        const ImVec2 iconMaximum{maximum.x - 5.0f, minimum.y + 58.0f};
+        auto thumbnail = GetAssetThumbnail(entry);
+        if (thumbnail && thumbnail->View()) {
+            drawList->AddRectFilled(iconMinimum, iconMaximum, IM_COL32(18, 22, 27, 255), 4.0f);
+            const Vec2 fitted = FitSizeToBox(static_cast<float>(thumbnail->Width()),
+                static_cast<float>(thumbnail->Height()), iconMaximum.x - iconMinimum.x - 6.0f,
+                iconMaximum.y - iconMinimum.y - 6.0f);
+            const ImVec2 center{(iconMinimum.x + iconMaximum.x) * 0.5f,
+                (iconMinimum.y + iconMaximum.y) * 0.5f};
+            const ImVec2 imageMinimum{center.x - fitted.x * 0.5f, center.y - fitted.y * 0.5f};
+            const ImVec2 imageMaximum{center.x + fitted.x * 0.5f, center.y + fitted.y * 0.5f};
+            drawList->AddImage(TextureRef(thumbnail->View()), imageMinimum, imageMaximum);
+            drawList->AddRect(iconMinimum, iconMaximum, IM_COL32(70, 145, 115, 255), 4.0f, 1.0f);
+        } else {
+            DrawAssetTypeIcon(entry.Kind, drawList, iconMinimum, iconMaximum);
+        }
+
+        const ImVec4 clipRectangle{minimum.x + 3.0f, minimum.y + 62.0f,
+            maximum.x - 3.0f, maximum.y - 3.0f};
+        drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {minimum.x + 4.0f, minimum.y + 62.0f},
+            IM_COL32(225, 230, 235, 255), display.c_str(), display.c_str() + display.size(),
+            std::max(1.0f, maximum.x - minimum.x - 8.0f), &clipRectangle);
+        return thumbnail;
     }
 
     void BuildAssetBrowser() {
@@ -1501,6 +1777,10 @@ struct Editor::Impl {
         }
         if (ImGui::Button("Refresh")) {
             Catalog.Refresh();
+            // The previous frame has already been submitted. Release cached
+            // textures between frames so unreferenced images can be decoded again.
+            AssetThumbnails.clear();
+            AssetThumbnailFailures.clear();
             SetStatus(Catalog.LastError().empty() ? "Asset Browser refreshed" : Catalog.LastError(),
                 !Catalog.LastError().empty());
         }
@@ -1539,52 +1819,76 @@ struct Editor::Impl {
         };
 
         ImGui::BeginChild("AssetList", {0.0f, -58.0f}, true);
-        for (const auto& entry : Catalog.Entries()) {
-            const std::filesystem::path relative(entry.RelativePath);
-            const bool inCurrentFolder = relative.parent_path().lexically_normal() == AssetDirectory;
-            if (!searching && !inCurrentFolder) continue;
-            if (searching && entry.Directory) {
-                // Type filters show files only. A text-only search may still
-                // show matching folders for quick navigation.
-                if (AssetKindFilter != 0) continue;
-                if (!filterLower.empty() &&
-                    lower(relative.filename().generic_string()).find(filterLower) == std::string::npos) continue;
-            }
-            if (!kindMatches(entry.Kind, AssetKindFilter) && !entry.Directory) continue;
-            const std::string display = searching ? entry.RelativePath : relative.filename().generic_string();
-            if (!filterLower.empty() && !entry.Directory &&
-                lower(display).find(filterLower) == std::string::npos) continue;
-            ImGui::PushID(entry.RelativePath.c_str());
-            const std::string label = std::string(entry.Directory ? "[Folder] " : "[") +
-                (entry.Directory ? "" : AssetCatalog::KindName(entry.Kind)) +
-                (entry.Directory ? "" : "] ") + display;
-            const bool selected = SelectedAssetPath == entry.FullPath;
-            if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
-                SelectedAssetPath = entry.FullPath;
-                SelectedAssetKind = entry.Kind;
-                if (ImGui::IsMouseDoubleClicked(0)) {
-                    if (entry.Directory) {
-                        AssetDirectory = relative;
-                        SelectedAssetPath.clear();
-                    } else if (entry.Kind == AssetKind::Model || entry.Kind == AssetKind::Image) {
-                        OpenPreview(entry.FullPath, entry.Kind);
-                        PreviewVisible = true;
-                    } else if (entry.Kind == AssetKind::Scene) {
-                        RequestOpenScene(entry.FullPath);
+        const int columns = std::max(1, static_cast<int>(std::floor(
+            std::max(1.0f, ImGui::GetContentRegionAvail().x) / 112.0f)));
+        if (ImGui::BeginTable("AssetGrid", columns, ImGuiTableFlags_SizingStretchSame)) {
+            for (const auto& entry : Catalog.Entries()) {
+                const std::filesystem::path relative(entry.RelativePath);
+                const bool inCurrentFolder = relative.parent_path().lexically_normal() == AssetDirectory;
+                if (!searching && !inCurrentFolder) continue;
+                if (searching && entry.Directory) {
+                    // Type filters show files only. A text-only search may still
+                    // show matching folders for quick navigation.
+                    if (AssetKindFilter != 0) continue;
+                    if (!filterLower.empty() &&
+                        lower(relative.filename().generic_string()).find(filterLower) == std::string::npos) continue;
+                }
+                if (!kindMatches(entry.Kind, AssetKindFilter) && !entry.Directory) continue;
+                const std::string display = searching ? entry.RelativePath : relative.filename().generic_string();
+                if (!filterLower.empty() && !entry.Directory &&
+                    lower(display).find(filterLower) == std::string::npos) continue;
+
+                ImGui::TableNextColumn();
+                ImGui::PushID(entry.RelativePath.c_str());
+                const bool selected = SelectedAssetPath == entry.FullPath;
+                const bool clicked = ImGui::Selectable("##AssetTile", selected,
+                    ImGuiSelectableFlags_AllowDoubleClick, {0.0f, 96.0f});
+                const ImVec2 tileMinimum = ImGui::GetItemRectMin();
+                const ImVec2 tileMaximum = ImGui::GetItemRectMax();
+                const bool hovered = ImGui::IsItemHovered();
+                std::shared_ptr<Texture> thumbnail;
+                if (ImGui::IsRectVisible(tileMinimum, tileMaximum)) {
+                    thumbnail = DrawAssetTile(entry, display, tileMinimum, tileMaximum);
+                }
+                if (clicked) {
+                    SelectedAssetPath = entry.FullPath;
+                    SelectedAssetKind = entry.Kind;
+                    if (ImGui::IsMouseDoubleClicked(0)) {
+                        if (entry.Directory) {
+                            AssetDirectory = relative;
+                            SelectedAssetPath.clear();
+                        } else if (entry.Kind == AssetKind::Model || entry.Kind == AssetKind::Image) {
+                            OpenPreview(entry.FullPath, entry.Kind);
+                            PreviewVisible = true;
+                        } else if (entry.Kind == AssetKind::Scene) {
+                            RequestOpenScene(entry.FullPath);
+                        }
                     }
                 }
+                if (!entry.Directory && ImGui::BeginDragDropSource()) {
+                    const std::string payload = entry.FullPath.string();
+                    ImGui::SetDragDropPayload("ASTRA_ASSET_PATH", payload.c_str(), payload.size() + 1);
+                    ImGui::Text("Drag %s", entry.RelativePath.c_str());
+                    ImGui::EndDragDropSource();
+                }
+                if (hovered) {
+                    const std::string kindName = AssetCatalog::KindName(entry.Kind);
+                    const std::string typeAndSize = entry.Directory ? kindName :
+                        kindName + " | " + FormatByteSize(entry.Size);
+                    if (thumbnail) {
+                        ImGui::SetTooltip("%s\n%s\n%ux%u texture\nDouble-click to preview",
+                            typeAndSize.c_str(), entry.FullPath.generic_string().c_str(),
+                            thumbnail->Width(), thumbnail->Height());
+                    } else {
+                        ImGui::SetTooltip("%s\n%s\n%s", typeAndSize.c_str(),
+                            entry.FullPath.generic_string().c_str(),
+                            entry.Directory ? "Double-click to open" :
+                                "Double-click to preview/open; drag models to Scene");
+                    }
+                }
+                ImGui::PopID();
             }
-            if (!entry.Directory && ImGui::BeginDragDropSource()) {
-                const std::string payload = entry.FullPath.string();
-                ImGui::SetDragDropPayload("ASTRA_ASSET_PATH", payload.c_str(), payload.size() + 1);
-                ImGui::Text("Drag %s", entry.RelativePath.c_str());
-                ImGui::EndDragDropSource();
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s\n%s", entry.FullPath.generic_string().c_str(),
-                    entry.Directory ? "Double-click to open" : "Double-click to preview/open; drag models to Scene");
-            }
-            ImGui::PopID();
+            ImGui::EndTable();
         }
         ImGui::EndChild();
 
@@ -1647,6 +1951,9 @@ struct Editor::Impl {
         if (clickedViewport && ActiveViewport == 0 && ImGui::IsMouseClicked(0) &&
             DeviceInput && !DeviceInput->IsKeyDown(VK_MENU)) {
             PickObject(ImGui::GetMousePos());
+            if (ImGui::IsMouseDoubleClicked(0) && Selection == SelectionKind::Object) {
+                FocusSelection(true);
+            }
         }
         UpdateEditorCamera(mouseAllowed, keyboardAllowed);
         const bool gameViewport = ActiveViewport == 1;

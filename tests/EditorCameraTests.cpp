@@ -94,6 +94,41 @@ int main() {
     Expect(Near(camera.Target, {2.0f, 1.0f, 3.0f}), "focus centers target on selection");
     Expect(Near(Length(camera.Position - camera.Target), 5.0f), "focus chooses radius-based distance");
 
+    camera.Position = {0.0f, 0.0f, -10.0f};
+    camera.Target = {0.0f, 0.0f, 0.0f};
+    EditorCameraFlight flight;
+    flight.Start(camera, {0.0f, 0.0f, 20.0f}, 2.0f, {}, 0.5f);
+    Expect(flight.Active(), "double-click focus starts an active camera flight");
+    Expect(Near(camera.Position, {0.0f, 0.0f, -10.0f}), "starting a flight does not teleport the camera");
+    Expect(flight.Update(camera, 0.25f), "half-finished flight updates the camera");
+    Expect(Near(camera.Position, {0.0f, 0.0f, 2.5f}), "flight eases position toward the object");
+    Expect(Near(Length(camera.Target - camera.Position), 7.5f),
+        "flight preserves a positive look distance while turning");
+    Expect(Near(Length(camera.Forward()), 1.0f), "flight keeps a normalized view direction");
+    Expect(flight.Update(camera, 0.25f) && !flight.Active(), "flight applies its final pose and finishes");
+    Expect(!flight.Update(camera, 0.0f), "finished flight no longer updates the camera");
+    Expect(Near(camera.Position, {0.0f, 0.0f, 15.0f}), "flight approaches the requested object");
+    Expect(Near(camera.Target, {0.0f, 0.0f, 20.0f}), "finished flight targets the object center");
+    Expect(Near(Length(camera.Position - camera.Target), 5.0f), "finished flight uses focus distance");
+
+    camera.Position = {0.0f, 0.0f, -10.0f};
+    camera.Target = {0.0f, 0.0f, 0.0f};
+    flight.Start(camera, {0.0f, 0.0f, -20.0f}, 2.0f, {}, 0.5f);
+    flight.Update(camera, 0.25f);
+    Expect(Near(Length(camera.Position - Vec3{0.0f, 0.0f, -20.0f}), 7.5f),
+        "object behind the camera is approached from the current side");
+    Expect(Near(Length(camera.Forward()), 1.0f) && Length(camera.Target - camera.Position) > 0.1f,
+        "180-degree flight never collapses position and target");
+    flight.Update(camera, 0.25f);
+    Expect(Near(camera.Target, {0.0f, 0.0f, -20.0f}), "180-degree flight finishes on the object");
+    Expect(camera.Forward().z < -0.99f, "180-degree flight turns toward an object behind the camera");
+
+    const Vec3 beforeCancel = camera.Position;
+    flight.Start(camera, {5.0f, 2.0f, 1.0f}, 1.0f);
+    flight.Cancel();
+    Expect(!flight.Active() && !flight.Update(camera, 0.1f), "manual input can cancel a camera flight");
+    Expect(Near(camera.Position, beforeCancel), "cancelled flight does not move the camera");
+
     if (failures == 0) std::cout << "All editor camera tests passed\n";
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@ std::filesystem::path ExecutableDirectory();
 // cannot alias equal names in different working directories or asset roots.
 std::filesystem::path NormalizedAbsolutePath(const std::filesystem::path& path);
 std::string PathCacheKey(const std::filesystem::path& path);
+std::string FormatByteSize(std::uint64_t bytes);
 // Ordered roots used by the editor and by project-relative scene paths.
 std::vector<std::filesystem::path> ProjectSearchRoots();
 // Game mode uses an isolated deployed root instead of falling back to a

@@ -68,6 +68,7 @@ public:
     void TrackMemory(const std::shared_ptr<GpuMemoryTracker>& tracker);
 
     ID3D11Buffer* VertexBuffer() const { return m_vertexBuffer.Get(); }
+    std::uint32_t VertexCount() const { return m_vertexCount; }
     std::uint32_t VertexStride() const { return sizeof(Vertex); }
     const std::vector<Primitive>& Primitives() const { return m_primitives; }
     const BoundingSphere& Bounds() const { return m_bounds; }
@@ -76,6 +77,7 @@ public:
 private:
     ComPtr<ID3D11Buffer> m_vertexBuffer;
     std::vector<Primitive> m_primitives;
+    std::uint32_t m_vertexCount = 0;
     BoundingSphere m_bounds{};
     std::uint64_t m_memoryBytes = 0;
     std::unique_ptr<GpuMemoryAllocation> m_memoryAllocation;

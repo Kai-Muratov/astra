@@ -18,7 +18,8 @@ public:
     Mat4 Projection() const {
         return PerspectiveRH(Radians(FieldOfViewDegrees), AspectRatio, NearPlane, FarPlane);
     }
-    Mat4 ViewProjection() const { return View() * Projection(); }
+    // Mat4 and HLSL use column vectors: world -> view -> clip.
+    Mat4 ViewProjection() const { return Projection() * View(); }
     Vec3 Forward() const { return Normalize(Target - Position); }
 };
 
