@@ -12,14 +12,18 @@
 - Упрощённый Cook–Torrance GGX/Smith/Schlick, normal mapping, packed ORM, hemisphere ambient и приближённый hemisphere IBL specular.
 - Одна shadow map 1024² (можно 2048²), 4-tap PCF; alpha-masked shadows.
 - Два post-прохода: 1/4-resolution 13-tap bloom и composite с ACES Filmic, exposure/saturation/contrast/gamma.
-- glTF 2.0 / GLB через `cgltf`: иерархия узлов, PBR materials, external/GLB-embedded PNG/JPG, skins до **64 joints**, GPU skinning, linear/step/cubic-spline animation.
+- glTF 2.0 / GLB через `cgltf` и **OBJ / FBX через pinned Assimp v6.0.2**: иерархия узлов, PBR materials, external/embedded PNG/JPG, skins до **64 joints**, GPU skinning, linear/step/cubic-spline animation. OBJ/FBX import отделён от GPU и покрыт portable-тестами.
 - Независимые экземпляры сцены с собственными animation time, node worlds и bone palettes; общие Model/GPU resources кэшируются.
 - Текстовые materials, weak-cache и `shared_ptr` для textures/shaders/meshes, RAII-учёт current/peak GPU asset memory.
 - PNG/JPG с генерацией mipmaps; DDS BC1/BC3/BC5 (также BC2/BC4/BC6H/BC7 для DX10 DDS) с готовой mip chain.
 - miniaudio: streaming music, decoded sound effects, 3D listener/position/attenuation.
 - Lua 5.4 через чистый C API: объектные трансформации, анимация, звук, клавиатура и мышь.
-- Тёмный Unity-like editor на **Dear ImGui 1.92.9b docking**: Toolbar, Hierarchy, центральные Scene/Game tabs и Inspector в одном OS-окне.
-- Scene render в offscreen texture/SRV; Play/Stop приостанавливает Lua, animation и effects, но не rendering/UI. Inspector редактирует transforms, materials, lights, cameras и audio.
+- Тёмный Unity-like editor на **Dear ImGui 1.92.9b docking**: Toolbar, Hierarchy, Scene/Game tabs, Inspector, **Asset Browser** и **Preview** в одном OS-окне.
+- Scene render в offscreen texture/SRV; Play/Stop приостанавливает Lua, animation и effects, но не rendering/UI. Inspector редактирует transforms, materials, lights, cameras, skybox и audio.
+- Create Cube/Plane/Model, drag-and-drop placement, Duplicate/Delete, focus по mesh bounds, versioned `.astscene` Save/Open/New с atomic save.
+- Asset Browser рекурсивно показывает project files; Preview рендерит models, показывает images и проигрывает/скраббит animation clips.
+- Procedural или equirectangular image **skybox** с intensity/rotation и отдельный game present pass; PBR lighting остаётся forward Cook–Torrance + hemisphere ambient.
+- **Build Game** создаёт folder-based runnable export: `Game.exe`, `scene.astscene`, `game.launch`, assets/scripts/shaders и доступные runtime DLL. Exported exe запускается без editor UI.
 - Post-build PE import scanner deploying non-system MinGW runtime DLLs рядом с `astra.exe`, включая transitive dependencies.
 
 ## Структура
@@ -27,21 +31,23 @@
 ```text
 src/
   core/        Math, Timer, Input, Window, Log, FileSystem
-  editor/      ImGui docking layout, viewport, selection and Inspector
+  editor/      Docking UI, camera controller, Asset Catalog, previews and GameExporter
   graphics/    Device, Mesh, Texture, Shader, ResourceManager, Renderer
-  scene/       Camera, Frustum, Material, Model/glTF, Animation, Scene
+  scene/       Camera, Frustum, Material, Model/OBJ/FBX/glTF, Animation, Scene,
+               SceneData/SceneSerializer/SceneRuntime
   audio/       miniaudio wrapper
   scripting/   Lua C API binding
   main.cpp     Демо-сцена и fixed/variable loop
 assets/
-  shaders/     Common.hlsli, Pbr.hlsl, Shadow.hlsl, Post.hlsl
+  shaders/     Common.hlsli, Pbr.hlsl, Shadow.hlsl, Post.hlsl, Skybox.hlsl
   materials/   cube.material, plane.material
   textures/    Локальные демо-PNG
   audio/       Локальные демо-WAV
 scripts/       demo.lua
-tests/         Math/frustum, animation и input tests
+tests/         Math/frustum, animation, input, filesystem, OBJ/FBX import, camera,
+               asset catalog, scene serialization/runtime and game export tests
 cmake/         PE import inventory and runtime-DLL deployment
-third_party/   cgltf, stb_image, miniaudio, Dear ImGui и их лицензии
+third_party/   cgltf, stb_image, miniaudio, Dear ImGui, Assimp license
 ```
 
 ## Сборка — Visual Studio 2026 18.6.0
@@ -76,7 +82,7 @@ cmake --build build-vs2022 --config Release
 .\build-vs2022\Release\astra.exe
 ```
 
-Для обеих версий Visual Studio первый configure скачивает только исходники Lua 5.4.7 через `FetchContent`; остальные зависимости уже лежат в `third_party`. CMake копирует `assets/` и `scripts/` рядом с executable. HLSL компилируется при запуске через `D3DCompileFromFile` (`vs_5_0`/`ps_5_0`), поэтому отдельный `fxc` для сборки не нужен. Нужен системный `d3dcompiler_47.dll` (обычно уже есть в поддерживаемой Windows). На другом ПК при отсутствии runtime DLL установите актуальный **x64 Microsoft Visual C++ Redistributable**.
+Для обеих версий Visual Studio первый configure скачивает исходники **Lua 5.4.7** и pinned **Assimp v6.0.2** через `FetchContent`; cgltf/stb/miniaudio лежат в `third_party`. Dear ImGui также vendored в `third_party/imgui` с лицензией — это явное исключение для pinned full sources, а не общее правило для новых зависимостей. CMake копирует `assets/` и `scripts/` рядом с executable. HLSL компилируется при запуске через `D3DCompileFromFile` (`vs_5_0`/`ps_5_0`), поэтому отдельный `fxc` для сборки не нужен. Нужен системный `d3dcompiler_47.dll` (обычно уже есть в поддерживаемой Windows). На другом ПК при отсутствии runtime DLL установите актуальный **x64 Microsoft Visual C++ Redistributable**.
 
 ## Сборка — MinGW-w64 / Ninja (MSYS2 UCRT64)
 
@@ -119,37 +125,64 @@ cmake --build build-ucrt64 -j2
 ## Запуск демо
 
 ```text
-astra.exe [--model model.glb] [--shadow 1024] [--warp] [--no-audio]
+astra.exe [--model model.obj|model.fbx|model.gltf|model.glb] [--shadow 1024] [--warp] [--no-audio]
+astra.exe --game scene.astscene [--warp] [--no-audio]
 ```
 
-- `--model <file.gltf|file.glb>` — загрузить центральную модель; при ошибке используется процедурный куб.
+- `--model <file.obj|file.fbx|file.gltf|file.glb>` — загрузить центральную модель; при ошибке используется процедурный куб.
+- `--game <file.astscene>` — загрузить сцену и запустить game loop без editor UI. Exported `Game.exe` делает это автоматически по соседнему `game.launch`.
 - `--shadow <512..2048>` — размер shadow map, по умолчанию 1024.
 - `--warp` — software adapter для проверки без аппаратного GPU.
 - `--no-audio` — не инициализировать audio device.
 
-После запуска simulation находится на pause. Нажмите **Play**, затем кликните внутри Scene/Game: **WASD** — перемещение, **left mouse drag** — дополнительное вращение, **Space** — позиционированный звук. Автоматическое вращение и вызов `play_anim` находятся в `scripts/demo.lua` и выполняются только во время Play. Если audio device недоступен, editor продолжает работать без звука.
+После запуска editor simulation находится на pause. **Scene** — редакторская камера; **Game** во время Play передаёт WASD/мышь/Space Lua demo. Автоматическое вращение и вызов `play_anim` находятся в `scripts/demo.lua`. Если audio device недоступен, editor продолжает работать без звука.
 
 ## Editor и управление
 
-При старте открывается одно тёмное OS-окно с docking-панелями: **Toolbar** сверху, **Hierarchy** слева, **Scene / Game** в центре и **Inspector** справа. Панели можно перетаскивать внутри этого окна; Scene и Game — tabs одной viewport-панели, поэтому обе используют один offscreen SRV без конфликта. Layout создаётся автоматически при первом кадре; `imgui.ini` не пишется.
+При старте открывается одно тёмное OS-окно с docking-панелями: **Toolbar** сверху, **Hierarchy** слева, **Scene / Game** в центре, **Inspector** справа, **Asset Browser** и **Preview** снизу. Панели можно перетаскивать внутри этого окна; Scene и Game — tabs одной viewport-панели, поэтому обе используют один offscreen SRV без конфликта. Layout создаётся автоматически при первом кадре; `imgui.ini` не пишется.
 
 - **Play** первый раз вызывает Lua `on_start()`, затем запускает fixed simulation steps. **Stop** — pause с сохранением scene/Lua state; повторный Play продолжает, а не reset-ит демо. Rendering, editor camera и ImGui продолжают работать.
-- Кликните внутри **Scene** или **Game**, чтобы передать WASD/мышь Lua. Клики и ввод в Hierarchy/Inspector не должны управлять демо. `Space` вызывает positional `space.wav` только во время Play.
-- В **Scene**: right mouse drag — orbit editor camera, middle mouse drag — pan, wheel — zoom. В **Game** используется отдельная gameplay camera. Grid и selection marker — editor overlays; они не являются дополнительным depth-tested render pass.
-- **Hierarchy** выбирает objects, Sun, point lights, editor/game cameras и Audio. **Inspector** редактирует position, Euler rotation XYZ (degrees), scale, tint, visibility/shadows, animation clips, PBR material factors и информацию о textures, light parameters, camera clipping/FOV и music/effects.
+- В **Scene**: **WASD** — move, **Q/E** — down/up, **Shift** — fast, **RMB drag** — fly/look, **Alt+LMB drag** — orbit вокруг Target, **MMB drag** — pan, **wheel** — zoom/dolly, **F** — focus selection. Движение транслирует Position и Target вместе, поэтому камера не разворачивается к старой точке.
+- В **Game** во время Play кликните viewport: WASD/мышь/Space читаются Lua только при game input ownership. Клики и ввод в Hierarchy/Inspector не управляют демо. Editor и Lua используют общие held keys, но Lua имеет отдельные enable flags и не очищает физический input редактора.
+- **Hierarchy → + Cube / + Plane / + Model** создаёт объект перед Scene camera. Модель нормализуется по bounds; **Asset Browser** позволяет перетащить OBJ/FBX/glTF/GLB прямо в Scene; drop ray пересекает ground plane и ставит нормализованную модель под cursor. **Duplicate** клонирует object и material overrides, **Delete** удаляет выбранный object/light. Position/Rotation/Scale редактируются в Inspector.
+- **F** и selection используют conservative world bounds всех mesh nodes, включая offset pivot и иерархию FBX. Grid и selection marker — editor overlays, не отдельный depth-tested render pass.
+- **Inspector** редактирует name, transforms, tint, visibility/shadows, animation clip/time, PBR factors и albedo/normal/ORM/emissive texture pickers с Choose/Clear, lights, cameras, skybox и audio. Sun → Skybox поддерживает procedural gradient или equirectangular PNG/JPG/BMP/TGA/DDS, intensity и rotation.
+- **Asset Browser** имеет Refresh, Up, recursive search и kind filters. Double-click model/image открывает **Preview**; double-click `.astscene` открывает сцену. Preview model имеет отдельный offscreen renderer, orbit drag, clip selection, Play/Pause/Restart и timeline; image preview может назначить skybox.
+- **New/Open/Save/Save As** работают с versioned binary `.astscene` (текущий format v2, v1 читается). Save пишет temporary file и atomically заменяет destination; Open строит replacement scene transactionally, поэтому ошибка model path не очищает текущую сцену. Texture clear flags отличают явно удалённый map от embedded/generated map, который наследуется из модели при повторной загрузке. Ctrl+S / Ctrl+Shift+S / Ctrl+D / Delete дублируют основные actions.
 - Ambient hum/music **не включается автоматически**. В Inspector → Audio есть явные Play/Restart music, Stop music, volume и positional test sound. Stop simulation приостанавливает effects на текущем PCM cursor; intentional music управляется отдельно.
 
 Dear ImGui зафиксирован в `third_party/imgui` как stable tag `v1.92.9b-docking`, commit `b48d1afbe8ee8b238e2961dc363a949dd7304e23` (MIT). Используются Win32/D3D11 backends; platform multi-viewports и gamepad отключены. Подробности — в `third_party/imgui/README.md`.
+
+## Build Game / runnable export
+
+Кнопка **Toolbar → Build Game** просит выбрать output folder и создаёт там:
+
+```text
+Game.exe                 тот же engine binary, но game mode без editor UI
+scene.astscene           exported copy сцены с portable relative paths
+game.launch              scene.astscene; автоматический вход в game mode
+assets/                  shaders, models, textures, audio и другие project assets
+scripts/                 Lua scripts
+*.dll                    runtime DLL, уже deployed рядом с editor executable
+runtime-dependencies.txt исходный PE dependency report, если он есть
+README.txt               краткая инструкция запуска
+```
+
+Export копирует project `assets/` и `scripts/`, referenced external files помещает в `assets/imported/...` и переписывает пути **только в exported scene**. Локальные texture references модели сохраняют относительную layout. Для OBJ/MTL, FBX и glTF/GLB CPU validator проверяет external references до копирования: отсутствующий MTL, texture, image или buffer даёт ошибку с referenced path. Внутренние references модели должны быть relative и оставаться внутри её directory; absolute, Windows drive и parent-escaping (`../`) references отклоняются, поскольку export не переписывает binary model. Percent-encoded glTF URI декодируются одинаково в validator и runtime loader. Recognized malformed FBX/glTF, unsupported data-URI images и references через symbolic links прерывают export; только opaque FBX fixtures без распознанной signature сохраняют byte-copy fallback без semantic validation. Local sidecar scan ограничен 256 candidate files; превышение лимита, ошибки сканирования и копирования прерывают export.
+
+Отсутствующий primary scene dependency, path вне project root (`../`) или export внутрь `assets/`/`scripts/` даёт ошибку вместо вида успешного неполного build. Существующий output folder не очищается рекурсивно; известные файлы перезаписываются.
+
+Запуск: держите папку целиком и откройте `Game.exe`. `--game scene.astscene` также работает для явного запуска. Exported game изолирует asset lookup в каталоге `Game.exe` (включая сцены в его подпапках) и не подхватывает source/current directories разработчика; absolute paths, `..` и symbolic-link escapes проверяются против lexical и canonical deployed root. Для явно указанной developer scene вне каталога executable используется nearest project ancestor, а не cwd. Это folder-based export, **не single-file executable** и не доказательство standalone-запуска на другом ПК: PE imports, compiler redist и `D3DCOMPILER_47.dll` нужно проверить на целевой Windows-машине. Portable exporter tests проверяют copy/rewrite/verification logic на fixture files, не загрузку настоящего PE или D3D.
 
 ## Rendering и память
 
 Порядок кадра:
 
 1. Directional shadow pass.
-2. Opaque Forward pass в `R16G16B16A16_FLOAT`, затем transparent back-to-front с depth-read.
+2. Skybox fullscreen ray pass (procedural gradient or equirectangular panorama) в HDR target, затем Opaque Forward pass в `R16G16B16A16_FLOAT` и transparent back-to-front с depth-read.
 3. Quarter-resolution bright pass + 13-tap bloom.
 4. Composite: bloom + ACES + color grade + gamma в offscreen `R8G8B8A8_UNORM` texture.
-5. ImGui displays that SRV in Scene/Game and renders the editor/UI into the window backbuffer; only then `Present` occurs. Viewport target resize is deferred until after UI submission to protect the SRV lifetime.
+5. Editor: ImGui displays that SRV in Scene/Game and renders UI into the window backbuffer. Game: отдельный `PresentPS` копирует offscreen output в backbuffer без editor UI. Только затем происходит `Present`. Viewport target resize is deferred until after UI submission to protect the SRV lifetime.
 
 Ориентировочная память только render targets (без swap chain и мешей):
 
@@ -160,7 +193,7 @@ Dear ImGui зафиксирован в `third_party/imgui` как stable tag `v1
 
 Shadow 2048² добавляет ещё 12 MiB. Демо-текстуры и меши занимают единицы MiB. Для cached textures/meshes задан soft budget **512 MiB**; current/peak значения учитываются через RAII, превышение логируется. Это не гарантирует лимит для произвольной пользовательской сцены — размер ассетов нужно контролировать.
 
-**BC-сжатие выполняется offline** в редакторе/утилите экспорта. Runtime не перекодирует PNG в BC. Для DDS нужно заранее включить нужные mip levels; PNG/JPG получают полную mip chain через `GenerateMips`. ORM channels: **R = AO, G = roughness multiplier, B = metallic multiplier**.
+Runtime загружает уже подготовленные DDS BC textures и не перекодирует PNG/JPG в BC; встроенного BC compressor в редакторе/exporter пока нет. Для DDS нужно заранее включить нужные mip levels; PNG/JPG получают полную mip chain через `GenerateMips`. ORM channels: **R = AO, G = roughness multiplier, B = metallic multiplier**.
 
 Для GT 630 начинайте с Release, 720p и shadow 1024. Стабильные 60 FPS зависят от сцены и драйвера; репозиторий не содержит выдуманный hardware benchmark.
 
@@ -213,21 +246,22 @@ Press latches переживают render frames без fixed step, поэтом
 - Только triangle primitives; Draco, meshopt, BasisU/WebP, data-URI images и morph targets не применяются.
 - Morph-weight animation пропускается. UV rotation игнорируется; scale/offset поддержаны. Пользовательские glTF sampler wrap/filter modes пока не переносятся.
 - Skinning ограничен 64 joints на skin; более крупный rig отклоняется с ошибкой вместо out-of-bounds обращения к palette.
-- Скелетные объекты не инстанцируются между разными bone palettes. Transparent objects не инстанцируются, чтобы сохранить back-to-front порядок.
+- Skinned primitives не инстанцируются между разными bone palettes. Transparent objects не инстанцируются, чтобы сохранить back-to-front порядок. В mixed glTF mesh node transform сохраняется только у unskinned primitives.
 - Bounding sphere skinned mesh консервативно расширен, но экстремальная анимация может потребовать пользовательских bounds.
 - Это Forward renderer, не полноценный Forward+ с clustered light grids; нет physics engine, SSR/SSAO/TAA и tessellation.
+- Базовый placement сейчас через Create/drag-and-drop и numeric Inspector; визуального move/rotate/scale gizmo и undo/redo пока нет.
+- Skybox рисует background, но не заменяет полноценный prefiltered IBL/probe baking.
+- Embedded FBX texture decoding и GPU-результат новых OBJ/FBX/skybox/preview pass нужно проверить на реальном D3D11 device; CPU import fixtures не доказывают визуальную корректность.
 
 ## Проверки
 
 В текущем Linux sandbox выполнено:
 
-- Полная cross-сборка и линковка `astra.exe` для **x86_64-windows-gnu** через Zig/Clang 19, включая Lua и deployment assets.
-- `ctest`: **3/3** portable test executables — math/frustum (включая Euler/gimbal lock), animation sampling и input latches/capture boundaries; повторный прогон с ASan/UBSan также прошёл.
-- Все **7 HLSL entry points** прошли glslang HLSL→SPIR-V validation.
-- `demo.lua` прошёл syntax check и mock API test: WASD, rotation, animation request и один звук по Space.
-- ImGui DockBuilder smoke test на pinned sources прошёл несколько кадров под ASan; это проверка layout logic, не D3D backend.
-- PE scanner запущен на реальном cross-built `astra.exe`; recursive mock chain `astra.exe → libstdc++ → libgcc → winpthread` deployed успешно, а missing-DLL fault injection дал `INCOMPLETE` report.
-- PNG signatures/dimensions и WAV format/sample ranges проверены скриптом.
+- Fresh cross-сборка и линковка `astra.exe` для **x86_64-windows-gnu** через Zig/Clang прошла **229/229 build steps**, включая Lua, Assimp, editor, scene runtime, skybox, game export code и Windows test executables; post-build PE scan завершился с `OK`. Windows tests скомпилированы, но в Linux sandbox не запускались.
+- `ctest`: **10/10** portable test executables — math/frustum, animation, input, FileSystem isolation, OBJ/FBX AssetImport, EditorCamera, AssetCatalog, SceneSerializer, SceneRuntime и GameExporter. Tests покрывают camera movement/focus, recursive catalog, atomic/bounds-checked scene round-trip, texture override/clear/inheritance через CPU test doubles, mixed-primitive skinning transforms, lexical/canonical deployed-root isolation и export dependency rewriting/failure cases. Та же ревизия прошла **10/10** с ASan/UBSan и leak detection. SceneRuntime tests не создают D3D resources и не заменяют native rendering validation.
+- Все **10 текущих HLSL entry points** (`Pbr`, `Shadow`, `Post` включая `PresentPS`, `Skybox`) прошли glslang HLSL→SPIR-V compilation. Ранее также выполнялись Lua syntax/mock API test и ImGui DockBuilder smoke test. Ни static shader compilation, ни старые smoke tests **не заменяют native D3D11/D3DCompileFromFile runtime validation** текущей ревизии.
+- PE scanner запущен на реальном cross-built `astra.exe`; ранее recursive mock chain и missing-DLL fault injection проверяли `OK`/`INCOMPLETE` поведение. Текущий portable export smoke с real cross-built PE payload создал **22 файла без warnings**, а exported **scene v2** успешно прочитан обратно с двумя procedural objects. Сам Windows PE в Linux не запускался.
+- PNG signatures/dimensions и WAV format/sample ranges проверены скриптом для base assets.
 
 Preset `vs2026-x64` успешно разбирается CMake 4.5.1, но фактическая генерация и компиляция VS 2026 18.6/MSVC 14.51 в Linux sandbox не запускались: cross-сборка выше использует **Zig/Clang с windows-gnu target**, а не MSVC и не native GNU MinGW. Native GNU MinGW compiler и Windows runtime в sandbox отсутствуют. Это не заменяет запуск на Windows, не доказывает standalone DLL loading и не является измерением FPS на физической GT 630. Runtime-компиляцию именно через Microsoft `D3DCompileFromFile`, визуальный результат editor, direct launch вне MSYS2 и производительность нужно проверить на целевой машине.
 

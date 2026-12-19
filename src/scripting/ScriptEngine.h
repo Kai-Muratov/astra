@@ -20,6 +20,8 @@ public:
 
     bool Initialize();
     void Shutdown();
+    bool Reset();
+    void ClearObjects() { m_objects.clear(); }
     bool LoadFile(const std::filesystem::path& path);
     void OnStart();
     void OnUpdate(float deltaTime);

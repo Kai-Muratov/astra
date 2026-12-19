@@ -32,6 +32,11 @@ struct AnimationClip {
     std::vector<AnimationChannel> Channels;
 };
 
+// Playback loops, while explicit scrubbing clamps to the clip endpoints.
+// Non-finite input and clips without a positive finite duration evaluate at 0.
+float WrapAnimationTime(float time, float duration);
+float ClampAnimationTime(float time, float duration);
+
 // Samples one channel. Rotation output is normalized and linear rotation keys
 // use spherical interpolation; cubic rotation uses normalized Hermite output.
 std::vector<float> SampleAnimationChannel(const AnimationChannel& channel, float time);

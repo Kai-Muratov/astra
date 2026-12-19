@@ -8,13 +8,14 @@
 #include <vector>
 
 #include "core/Math.h"
-#include "graphics/Mesh.h"
 #include "scene/Animation.h"
-#include "scene/Material.h"
 
 namespace astra {
 
+class Mesh;
 class ResourceManager;
+struct ImportedAsset;
+struct Material;
 
 struct ModelNode {
     std::string Name;
@@ -44,7 +45,13 @@ struct Model {
     std::vector<std::shared_ptr<Material>> Materials;
     std::vector<ModelMesh> Meshes;
 
-    int FindAnimation(const std::string& name) const;
+    int FindAnimation(const std::string& name) const {
+        if (name.empty()) return Animations.empty() ? -1 : 0;
+        for (std::size_t index = 0; index < Animations.size(); ++index) {
+            if (Animations[index].Name == name) return static_cast<int>(index);
+        }
+        return -1;
+    }
 
     static std::shared_ptr<Model> CreateCube(ResourceManager& resources,
         const std::shared_ptr<Material>& material);
@@ -60,6 +67,11 @@ public:
     std::shared_ptr<Model> Load(const std::filesystem::path& path);
 
 private:
+    std::shared_ptr<Model> LoadGltf(const std::filesystem::path& path,
+        const std::string& cacheKey);
+    std::shared_ptr<Model> ConvertImported(const ImportedAsset& imported,
+        const std::filesystem::path& path);
+
     ResourceManager& m_resources;
     std::shared_ptr<Material> m_defaultMaterial;
     std::unordered_map<std::string, std::weak_ptr<Model>> m_cache;

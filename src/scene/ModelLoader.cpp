@@ -1,6 +1,7 @@
 #include "scene/Model.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -8,17 +9,18 @@
 #include <stdexcept>
 #include <utility>
 
+#include "core/FileSystem.h"
 #include "core/Log.h"
 #include "graphics/ResourceManager.h"
+#include "scene/AssetImport.h"
+#include "scene/Material.h"
+#include "scene/Skinning.h"
 
-#define CGLTF_IMPLEMENTATION
 #include "cgltf/cgltf.h"
 #include "stb/stb_image.h"
 
 namespace astra {
 namespace {
-
-constexpr std::size_t kMaxJoints = 64;
 
 const char* ResultString(cgltf_result result) {
     switch (result) {
@@ -69,6 +71,77 @@ struct ImageRGBA {
     bool Empty() const { return Pixels.empty(); }
 };
 
+std::string DecodeGltfUri(const char* uri) {
+    std::string result(uri ? uri : "");
+    if (!result.empty()) {
+        // Match cgltf's external-buffer decoding so images containing spaces,
+        // escaped slashes, or other percent-encoded characters resolve to the
+        // same file during export validation and runtime rendering.
+        cgltf_decode_uri(result.data());
+        result.resize(std::strlen(result.c_str()));
+    }
+    return result;
+}
+
+bool DecodeImportedTexture(const ImportedTexture& texture, ImageRGBA& output) {
+    output = {};
+    if (!texture.RgbaBytes.empty()) {
+        const std::size_t expected = static_cast<std::size_t>(texture.Width) * texture.Height * 4;
+        if (texture.Width == 0 || texture.Height == 0 || texture.RgbaBytes.size() != expected) {
+            return false;
+        }
+        output.Width = texture.Width;
+        output.Height = texture.Height;
+        output.Pixels = texture.RgbaBytes;
+        return true;
+    }
+
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    stbi_uc* pixels = nullptr;
+    if (!texture.CompressedBytes.empty()) {
+        if (texture.CompressedBytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        pixels = stbi_load_from_memory(texture.CompressedBytes.data(),
+            static_cast<int>(texture.CompressedBytes.size()), &width, &height, &channels, 4);
+    } else if (!texture.Path.empty()) {
+        pixels = stbi_load(texture.Path.string().c_str(), &width, &height, &channels, 4);
+    }
+    if (!pixels || width <= 0 || height <= 0) {
+        if (pixels) stbi_image_free(pixels);
+        return false;
+    }
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> guard(pixels, &stbi_image_free);
+    output.Width = static_cast<std::uint32_t>(width);
+    output.Height = static_cast<std::uint32_t>(height);
+    const std::size_t byteCount = static_cast<std::size_t>(width) * height * 4;
+    output.Pixels.assign(pixels, pixels + byteCount);
+    return true;
+}
+
+std::uint8_t SampleChannel(const ImageRGBA& image, std::uint32_t x, std::uint32_t y,
+    std::uint32_t width, std::uint32_t height, std::size_t channel, std::uint8_t fallback) {
+    if (image.Empty()) return fallback;
+    const std::uint32_t sourceX = std::min(image.Width - 1,
+        static_cast<std::uint32_t>((static_cast<std::uint64_t>(x) * image.Width) / width));
+    const std::uint32_t sourceY = std::min(image.Height - 1,
+        static_cast<std::uint32_t>((static_cast<std::uint64_t>(y) * image.Height) / height));
+    return image.Pixels[(static_cast<std::size_t>(sourceY) * image.Width + sourceX) * 4 + channel];
+}
+
+bool IsGrayscale(const ImageRGBA& image) {
+    if (image.Empty()) return true;
+    for (std::size_t offset = 0; offset + 2 < image.Pixels.size(); offset += 4) {
+        if (image.Pixels[offset] != image.Pixels[offset + 1] ||
+            image.Pixels[offset + 1] != image.Pixels[offset + 2]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool DecodeImage(const cgltf_image* image, const std::filesystem::path& modelDirectory, ImageRGBA& output) {
     if (!image) return false;
     int width = 0;
@@ -84,12 +157,12 @@ bool DecodeImage(const cgltf_image* image, const std::filesystem::path& modelDir
         pixels = stbi_load_from_memory(data, static_cast<int>(image->buffer_view->size),
             &width, &height, &channels, 4);
     } else if (image->uri) {
-        const std::string uri = image->uri;
-        if (uri.rfind("data:", 0) == 0) {
+        const std::string encodedUri = image->uri;
+        if (encodedUri.rfind("data:", 0) == 0) {
             Log::Warn("Data-URI images are not supported by this lightweight loader; embed them in GLB instead");
             return false;
         }
-        const std::filesystem::path path = modelDirectory / std::filesystem::path(uri);
+        const std::filesystem::path path = modelDirectory / std::filesystem::path(DecodeGltfUri(image->uri));
         pixels = stbi_load(path.string().c_str(), &width, &height, &channels, 4);
         if (!pixels) {
             Log::Warn("Could not load glTF image '" + path.string() + "': " + stbi_failure_reason());
@@ -177,21 +250,48 @@ void GenerateTangents(std::vector<Vertex>& vertices, const std::vector<std::uint
 
 ModelLoader::ModelLoader(ResourceManager& resources)
     : m_resources(resources), m_defaultMaterial(std::make_shared<Material>()) {
-    m_defaultMaterial->Name = "glTF default";
+    m_defaultMaterial->Name = "Imported default";
 }
 
 std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
-    const std::string cacheKey = std::filesystem::absolute(path).lexically_normal().string();
+    const std::string cacheKey = PathCacheKey(path);
     if (const auto found = m_cache.find(cacheKey); found != m_cache.end()) {
         if (auto existing = found->second.lock()) {
             return existing;
         }
     }
 
+    std::string extension = path.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+        [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+    if (extension == ".obj" || extension == ".fbx") {
+        ImportedAsset imported;
+        std::string error;
+        if (!AssetImporter{}.Load(path, imported, error)) {
+            Log::Error("Could not import '" + path.string() + "': " + error);
+            return nullptr;
+        }
+        try {
+            return ConvertImported(imported, path);
+        } catch (const std::exception& exception) {
+            Log::Error("Could not create GPU resources for '" + path.string() + "': " + exception.what());
+            return nullptr;
+        }
+    }
+    if (extension == ".gltf" || extension == ".glb") {
+        return LoadGltf(path, cacheKey);
+    }
+    Log::Error("Unsupported model extension '" + extension + "' for " + path.string());
+    return nullptr;
+}
+
+std::shared_ptr<Model> ModelLoader::LoadGltf(const std::filesystem::path& path,
+    const std::string& cacheKey) {
     try {
+        const std::filesystem::path absolutePath = NormalizedAbsolutePath(path);
         cgltf_options options{};
         cgltf_data* rawData = nullptr;
-        const std::string nativePath = path.string();
+        const std::string nativePath = absolutePath.string();
         cgltf_result result = cgltf_parse_file(&options, nativePath.c_str(), &rawData);
         std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(rawData, &cgltf_free);
         if (result != cgltf_result_success) {
@@ -207,7 +307,7 @@ std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
         }
 
         auto model = std::make_shared<Model>();
-        const std::filesystem::path modelDirectory = path.parent_path();
+        const std::filesystem::path modelDirectory = absolutePath.parent_path();
 
         model->Nodes.resize(data->nodes_count);
         for (cgltf_size index = 0; index < data->nodes_count; ++index) {
@@ -239,7 +339,7 @@ std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
         model->Skins.resize(data->skins_count);
         for (cgltf_size skinIndex = 0; skinIndex < data->skins_count; ++skinIndex) {
             const cgltf_skin& source = data->skins[skinIndex];
-            if (source.joints_count > kMaxJoints) {
+            if (source.joints_count > kMaxSkinJoints) {
                 throw std::runtime_error("Skin exceeds the 64-joint shader palette limit");
             }
             ModelSkin& target = model->Skins[skinIndex];
@@ -316,6 +416,12 @@ std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
             const cgltf_material& source = data->materials[materialIndex];
             auto material = std::make_shared<Material>();
             material->Name = source.name ? source.name : "Material" + std::to_string(materialIndex);
+            auto imageSource = [&](const cgltf_texture_view& view) -> std::filesystem::path {
+                if (!view.texture || !view.texture->image || !view.texture->image->uri) return {};
+                const std::string uri = view.texture->image->uri;
+                if (uri.rfind("data:", 0) == 0) return {};
+                return (modelDirectory / std::filesystem::path(DecodeGltfUri(uri.c_str()))).lexically_normal();
+            };
             if (source.has_pbr_metallic_roughness) {
                 const auto& pbr = source.pbr_metallic_roughness;
                 material->BaseColor = {pbr.base_color_factor[0], pbr.base_color_factor[1],
@@ -323,6 +429,7 @@ std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
                 material->Metallic = pbr.metallic_factor;
                 material->Roughness = pbr.roughness_factor;
                 material->AlbedoTexture = loadImageTexture(pbr.base_color_texture, true);
+                material->AlbedoSource = imageSource(pbr.base_color_texture);
                 if (pbr.base_color_texture.has_transform) {
                     const auto& transform = pbr.base_color_texture.transform;
                     material->UvOffset = {transform.offset[0], transform.offset[1]};
@@ -335,8 +442,10 @@ std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
             material->NormalStrength = source.normal_texture.scale;
             material->OcclusionStrength = source.occlusion_texture.scale;
             material->NormalTexture = loadImageTexture(source.normal_texture, false);
+            material->NormalSource = imageSource(source.normal_texture);
             material->OrmTexture = packORM(source, materialIndex);
             material->EmissiveTexture = loadImageTexture(source.emissive_texture, true);
+            material->EmissiveSource = imageSource(source.emissive_texture);
             material->Emission = {source.emissive_factor[0], source.emissive_factor[1], source.emissive_factor[2]};
             material->EmissiveIntensity = source.has_emissive_strength ? source.emissive_strength.emissive_strength : 1.0f;
             material->AlphaCutoff = source.alpha_cutoff;
@@ -412,7 +521,8 @@ std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
 
                 const cgltf_accessor* joints = FindAttribute(source, cgltf_attribute_type_joints);
                 const cgltf_accessor* weights = FindAttribute(source, cgltf_attribute_type_weights);
-                if (joints && weights) {
+                const bool primitiveSkinning = HasSkinningAttributes(joints != nullptr, weights != nullptr);
+                if (primitiveSkinning) {
                     hasSkinning = true;
                     const std::vector<float> weightValues = ReadFloats(weights);
                     for (std::size_t vertex = 0; vertex < vertexCount; ++vertex) {
@@ -437,6 +547,7 @@ std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
                 }
 
                 PrimitiveData primitive;
+                primitive.HasSkinning = primitiveSkinning;
                 primitive.MaterialIndex = source.material
                     ? PointerIndex(data->materials, source.material)
                     : static_cast<int>(getDefaultMaterialIndex());
@@ -515,6 +626,219 @@ std::shared_ptr<Model> ModelLoader::Load(const std::filesystem::path& path) {
         Log::Error("Could not load glTF '" + path.string() + "': " + exception.what());
         return nullptr;
     }
+}
+
+std::shared_ptr<Model> ModelLoader::ConvertImported(const ImportedAsset& imported,
+    const std::filesystem::path& path) {
+    auto model = std::make_shared<Model>();
+    const std::string& cacheKey = imported.CacheKey;
+
+    // Keep one base node per imported node so hierarchy indices remain stable,
+    // then append identity children for Assimp nodes that reference >1 mesh.
+    model->Nodes.resize(imported.Nodes.size());
+    for (std::size_t index = 0; index < imported.Nodes.size(); ++index) {
+        const ImportedNode& source = imported.Nodes[index];
+        ModelNode& target = model->Nodes[index];
+        target.Name = source.Name;
+        target.Parent = source.Parent;
+        target.Children = source.Children;
+        target.Translation = source.Translation;
+        target.Rotation = source.Rotation;
+        target.Scale = source.Scale;
+        if (!source.Meshes.empty()) {
+            target.Mesh = source.Meshes.front();
+            const int skin = source.Meshes.front() >= 0 && source.Meshes.front() < static_cast<int>(imported.Meshes.size())
+                ? imported.Meshes[source.Meshes.front()].SkinIndex : -1;
+            target.Skin = skin;
+        }
+    }
+    for (std::size_t index = 0; index < imported.Nodes.size(); ++index) {
+        const ImportedNode& source = imported.Nodes[index];
+        for (std::size_t meshOffset = 1; meshOffset < source.Meshes.size(); ++meshOffset) {
+            const int meshIndex = source.Meshes[meshOffset];
+            ModelNode extra;
+            extra.Name = source.Name + "_mesh" + std::to_string(meshOffset);
+            extra.Parent = static_cast<int>(index);
+            extra.Mesh = meshIndex;
+            if (meshIndex >= 0 && meshIndex < static_cast<int>(imported.Meshes.size())) {
+                extra.Skin = imported.Meshes[meshIndex].SkinIndex;
+            }
+            const int extraIndex = static_cast<int>(model->Nodes.size());
+            model->Nodes.push_back(extra);
+            model->Nodes[index].Children.push_back(extraIndex);
+        }
+    }
+
+    model->Skins.resize(imported.Skins.size());
+    for (std::size_t index = 0; index < imported.Skins.size(); ++index) {
+        model->Skins[index].Joints = imported.Skins[index].Joints;
+        model->Skins[index].InverseBindMatrices = imported.Skins[index].InverseBindMatrices;
+    }
+    model->Animations = imported.Animations;
+
+    auto uploadTexture = [&](const ImportedTexture& texture, bool srgb,
+        const std::string& suffix) -> std::shared_ptr<Texture> {
+        if (!texture.Path.empty()) return m_resources.LoadTexture(texture.Path, srgb);
+        if (!texture.RgbaBytes.empty()) {
+            return m_resources.CreateRGBATexture(texture.CacheKey + suffix,
+                texture.Width, texture.Height, texture.RgbaBytes.data(), srgb, true);
+        }
+        if (!texture.CompressedBytes.empty()) {
+            return m_resources.LoadTextureFromMemory(texture.CacheKey + suffix,
+                texture.CompressedBytes.data(), texture.CompressedBytes.size(), srgb);
+        }
+        return nullptr;
+    };
+
+    model->Materials.resize(imported.Materials.size());
+    for (std::size_t index = 0; index < imported.Materials.size(); ++index) {
+        const ImportedMaterial& source = imported.Materials[index];
+        auto material = std::make_shared<Material>();
+        material->Name = source.Name;
+        material->BaseColor = source.BaseColor;
+        material->Metallic = source.Metallic;
+        material->Roughness = source.Roughness;
+        material->NormalStrength = source.NormalStrength;
+        material->OcclusionStrength = source.OcclusionStrength;
+        material->Emission = source.Emission;
+        material->EmissiveIntensity = source.EmissiveIntensity;
+        material->UvScale = source.UvScale;
+        material->UvOffset = source.UvOffset;
+        material->Mode = static_cast<AlphaMode>(source.Mode);
+        material->AlphaCutoff = source.AlphaCutoff;
+        material->DoubleSided = source.DoubleSided;
+        const std::string materialKey = cacheKey + "#assimp-material" + std::to_string(index);
+
+        std::shared_ptr<Texture> albedo;
+        bool generatedAlbedo = false;
+        if (!source.OpacityMap.Empty()) {
+            ImageRGBA baseImage;
+            ImageRGBA opacityImage;
+            const bool hasBase = !source.Albedo.Empty() && DecodeImportedTexture(source.Albedo, baseImage);
+            const bool hasOpacity = DecodeImportedTexture(source.OpacityMap, opacityImage);
+            if (hasOpacity && (hasBase || source.Albedo.Empty())) {
+                const std::uint32_t width = hasBase ? baseImage.Width : opacityImage.Width;
+                const std::uint32_t height = hasBase ? baseImage.Height : opacityImage.Height;
+                std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
+                for (std::uint32_t y = 0; y < height; ++y) {
+                    for (std::uint32_t x = 0; x < width; ++x) {
+                        const std::size_t destination = (static_cast<std::size_t>(y) * width + x) * 4;
+                        for (std::size_t channel = 0; channel < 3; ++channel) {
+                            pixels[destination + channel] = hasBase
+                                ? SampleChannel(baseImage, x, y, width, height, channel, 255) : 255;
+                        }
+                        const std::uint8_t baseAlpha = hasBase
+                            ? SampleChannel(baseImage, x, y, width, height, 3, 255) : 255;
+                        const std::uint8_t opacity = SampleChannel(opacityImage, x, y, width, height, 0, 255);
+                        pixels[destination + 3] = static_cast<std::uint8_t>(
+                            (static_cast<unsigned int>(baseAlpha) * opacity + 127u) / 255u);
+                    }
+                }
+                albedo = m_resources.CreateRGBATexture(materialKey + "#albedo-opacity",
+                    width, height, pixels.data(), true, true);
+                generatedAlbedo = true;
+            } else {
+                Log::Warn("Could not combine opacity map for material " + source.Name + "; using albedo alpha only");
+            }
+        }
+        if (!albedo) albedo = uploadTexture(source.Albedo, true, "#albedo");
+        material->AlbedoTexture = albedo;
+        material->NormalTexture = uploadTexture(source.Normal, false, "#normal");
+        material->EmissiveTexture = uploadTexture(source.EmissiveMap, true, "#emissive");
+        // A combined albedo+opacity image is reconstructed from the model on
+        // load. Treating its base color file as a direct override would discard
+        // the opacity channel after scene save/open or game export.
+        material->AlbedoSource = generatedAlbedo ? std::filesystem::path{} : source.Albedo.Path;
+        material->NormalSource = source.Normal.Path;
+        material->EmissiveSource = source.EmissiveMap.Path;
+
+        ImageRGBA metallicImage;
+        ImageRGBA roughnessImage;
+        ImageRGBA occlusionImage;
+        const bool hasMetallic = !source.MetallicMap.Empty() && DecodeImportedTexture(source.MetallicMap, metallicImage);
+        const bool hasRoughness = !source.RoughnessMap.Empty() && DecodeImportedTexture(source.RoughnessMap, roughnessImage);
+        const bool hasOcclusion = !source.OcclusionMap.Empty() && DecodeImportedTexture(source.OcclusionMap, occlusionImage);
+        if ((!source.MetallicMap.Empty() && !hasMetallic) ||
+            (!source.RoughnessMap.Empty() && !hasRoughness) ||
+            (!source.OcclusionMap.Empty() && !hasOcclusion)) {
+            Log::Warn("Could not decode an ORM source for material " + source.Name +
+                "; missing channels will use white. DDS/embedded maps may need conversion to PNG/JPG.");
+        }
+        const ImageRGBA* sizeSource = hasOcclusion ? &occlusionImage
+            : (hasRoughness ? &roughnessImage : (hasMetallic ? &metallicImage : nullptr));
+        if (sizeSource) {
+            const std::uint32_t width = sizeSource->Width;
+            const std::uint32_t height = sizeSource->Height;
+            const std::size_t metallicChannel = IsGrayscale(metallicImage) ? 0u : 2u;
+            const std::size_t roughnessChannel = IsGrayscale(roughnessImage) ? 0u : 1u;
+            std::vector<std::uint8_t> packed(static_cast<std::size_t>(width) * height * 4, 255);
+            for (std::uint32_t y = 0; y < height; ++y) {
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    const std::size_t destination = (static_cast<std::size_t>(y) * width + x) * 4;
+                    packed[destination] = SampleChannel(occlusionImage, x, y, width, height, 0, 255);
+                    std::uint8_t roughness = SampleChannel(roughnessImage, x, y, width, height, roughnessChannel, 255);
+                    if (source.InvertRoughnessMap && hasRoughness) {
+                        roughness = static_cast<std::uint8_t>(255u - roughness);
+                    }
+                    packed[destination + 1] = roughness;
+                    packed[destination + 2] = SampleChannel(metallicImage, x, y, width, height, metallicChannel, 255);
+                    packed[destination + 3] = 255;
+                }
+            }
+            material->OrmTexture = m_resources.CreateRGBATexture(materialKey + "#orm",
+                width, height, packed.data(), false, true);
+        }
+        model->Materials[index] = std::move(material);
+    }
+    if (model->Materials.empty()) model->Materials.push_back(m_defaultMaterial);
+
+    model->Meshes.resize(imported.Meshes.size());
+    for (std::size_t meshIndex = 0; meshIndex < imported.Meshes.size(); ++meshIndex) {
+        const ImportedMesh& source = imported.Meshes[meshIndex];
+        MeshData meshData;
+        for (const ImportedPrimitive& sourcePrimitive : source.Primitives) {
+            const std::size_t vertexBegin = meshData.Vertices.size();
+            bool needsTangents = false;
+            for (const ImportedVertex& sourceVertex : sourcePrimitive.Vertices) {
+                Vertex target;
+                target.Position = sourceVertex.Position;
+                target.Normal = sourceVertex.Normal;
+                target.Tangent = sourceVertex.Tangent;
+                target.Uv = sourceVertex.Uv;
+                target.Color = sourceVertex.Color;
+                std::copy_n(sourceVertex.Joints, 4, target.Joints);
+                target.Weights = sourceVertex.Weights;
+                needsTangents = needsTangents || !sourceVertex.HasTangent;
+                meshData.Vertices.push_back(target);
+            }
+            PrimitiveData primitive;
+            primitive.HasSkinning = sourcePrimitive.HasSkinning;
+            primitive.MaterialIndex = sourcePrimitive.MaterialIndex < model->Materials.size()
+                ? sourcePrimitive.MaterialIndex : 0;
+            primitive.Indices.reserve(sourcePrimitive.Indices.size());
+            for (std::uint32_t index : sourcePrimitive.Indices) {
+                if (index >= sourcePrimitive.Vertices.size()) {
+                    throw std::runtime_error("Imported primitive index is out of range");
+                }
+                primitive.Indices.push_back(static_cast<std::uint32_t>(vertexBegin + index));
+            }
+            if (needsTangents) {
+                GenerateTangents(meshData.Vertices, primitive.Indices,
+                    vertexBegin, meshData.Vertices.size());
+            }
+            meshData.Primitives.push_back(std::move(primitive));
+        }
+        if (meshData.Primitives.empty()) throw std::runtime_error("Imported mesh has no primitives");
+        model->Meshes[meshIndex].Gpu = m_resources.CreateMesh(
+            cacheKey + "#assimp-mesh" + std::to_string(meshIndex), meshData);
+        model->Meshes[meshIndex].HasSkinning = source.HasSkinning;
+    }
+
+    m_cache[cacheKey] = model;
+    Log::Info("Loaded OBJ/FBX '" + path.string() + "': " + std::to_string(model->Nodes.size()) +
+        " nodes, " + std::to_string(model->Meshes.size()) + " meshes, " +
+        std::to_string(model->Animations.size()) + " animations");
+    return model;
 }
 
 } // namespace astra

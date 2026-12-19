@@ -30,6 +30,7 @@ public:
     void Initialize(Graphics& graphics, ResourceManager& resources, std::uint32_t shadowMapSize = 1024);
     void Resize(std::uint32_t width, std::uint32_t height);
     RenderStats Render(Scene& scene, const Camera& camera, float interpolationAlpha, float timeSeconds);
+    void PresentToBackBuffer();
     ID3D11ShaderResourceView* Output() const;
     std::uint32_t OutputWidth() const;
     std::uint32_t OutputHeight() const;

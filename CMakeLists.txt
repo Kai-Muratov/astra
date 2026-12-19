@@ -22,14 +22,133 @@ function(astra_add_portable_tests)
     target_link_libraries(astra_math_tests PRIVATE astra_math)
     add_test(NAME astra_math_tests COMMAND astra_math_tests)
 
-    add_executable(astra_animation_tests tests/AnimationTests.cpp src/scene/Animation.cpp)
+    add_executable(astra_animation_tests
+        tests/AnimationTests.cpp
+        src/scene/Animation.cpp
+        src/scene/Scene.cpp
+    )
     target_link_libraries(astra_animation_tests PRIVATE astra_math)
     add_test(NAME astra_animation_tests COMMAND astra_animation_tests)
 
     add_executable(astra_input_tests tests/InputTests.cpp src/core/Input.cpp)
     target_link_libraries(astra_input_tests PRIVATE astra_math)
     add_test(NAME astra_input_tests COMMAND astra_input_tests)
+
+    add_executable(astra_filesystem_tests
+        tests/FileSystemTests.cpp
+        src/core/FileSystem.cpp
+    )
+    target_link_libraries(astra_filesystem_tests PRIVATE astra_math)
+    add_test(NAME astra_filesystem_tests COMMAND astra_filesystem_tests)
+
+    add_executable(astra_asset_import_tests
+        tests/AssetImportTests.cpp
+        src/scene/Animation.cpp
+    )
+    target_link_libraries(astra_asset_import_tests PRIVATE astra_asset_import)
+    target_compile_definitions(astra_asset_import_tests PRIVATE
+        ASTRA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+    )
+    add_test(NAME astra_asset_import_tests COMMAND astra_asset_import_tests)
+
+    add_executable(astra_editor_camera_tests
+        tests/EditorCameraTests.cpp
+        src/editor/EditorCamera.cpp
+    )
+    target_link_libraries(astra_editor_camera_tests PRIVATE astra_math)
+    add_test(NAME astra_editor_camera_tests COMMAND astra_editor_camera_tests)
+
+    add_executable(astra_asset_catalog_tests
+        tests/AssetCatalogTests.cpp
+        src/editor/AssetCatalog.cpp
+    )
+    target_link_libraries(astra_asset_catalog_tests PRIVATE astra_math)
+    add_test(NAME astra_asset_catalog_tests COMMAND astra_asset_catalog_tests)
+
+    add_executable(astra_scene_serializer_tests
+        tests/SceneSerializerTests.cpp
+        src/scene/SceneSerializer.cpp
+    )
+    target_link_libraries(astra_scene_serializer_tests PRIVATE astra_math)
+    add_test(NAME astra_scene_serializer_tests COMMAND astra_scene_serializer_tests)
+
+    add_executable(astra_scene_runtime_tests
+        tests/SceneRuntimeTests.cpp
+        src/scene/SceneRuntime.cpp
+        src/scene/Scene.cpp
+        src/scene/Animation.cpp
+        src/core/FileSystem.cpp
+        src/core/Log.cpp
+    )
+    target_include_directories(astra_scene_runtime_tests BEFORE PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_stubs"
+    )
+    target_link_libraries(astra_scene_runtime_tests PRIVATE astra_math)
+    add_test(NAME astra_scene_runtime_tests COMMAND astra_scene_runtime_tests)
+
+    add_executable(astra_game_exporter_tests
+        tests/GameExporterTests.cpp
+        src/editor/GameExporter.cpp
+        src/scene/ModelDependencyValidator.cpp
+        src/scene/SceneSerializer.cpp
+    )
+    target_include_directories(astra_game_exporter_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+    )
+    target_link_libraries(astra_game_exporter_tests PRIVATE astra_math astra_asset_import)
+    target_compile_definitions(astra_game_exporter_tests PRIVATE
+        ASTRA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+    )
+    add_test(NAME astra_game_exporter_tests COMMAND astra_game_exporter_tests)
 endfunction()
+
+# Asset import is CPU-only and is built on every host so OBJ/FBX parsing can be
+# tested without a D3D device. Only the two required Assimp importers are
+# compiled; tools, tests, exporters and all other formats stay disabled.
+include(FetchContent)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build Astra and its dependencies statically" FORCE)
+set(ASSIMP_BUILD_TESTS OFF)
+set(ASSIMP_BUILD_ASSIMP_TOOLS OFF)
+set(ASSIMP_BUILD_SAMPLES OFF)
+set(ASSIMP_BUILD_DOCS OFF)
+set(ASSIMP_INSTALL OFF)
+set(ASSIMP_WARNINGS_AS_ERRORS OFF)
+set(ASSIMP_BUILD_USE_CCACHE OFF)
+set(ASSIMP_IGNORE_GIT_HASH ON)
+set(ASSIMP_INJECT_DEBUG_POSTFIX OFF)
+set(ASSIMP_NO_EXPORT ON)
+set(ASSIMP_BUILD_ZLIB ON)
+set(ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT OFF)
+set(ASSIMP_BUILD_FBX_IMPORTER ON)
+set(ASSIMP_BUILD_OBJ_IMPORTER ON)
+FetchContent_Declare(assimp
+    URL https://codeload.github.com/assimp/assimp/tar.gz/fb375dd8c0a032106a2122815fb18dffe0283721
+    URL_HASH SHA256=5f21cdb82b43829dde36ff5c5b3c2ed95555e23c6c988dedafa947e4184e5944
+)
+FetchContent_MakeAvailable(assimp)
+if(WIN32 AND NOT MSVC AND TARGET assimp)
+    # Assimp forces a fully static GCC/winpthread link for static builds. That
+    # breaks Zig's windows-gnu no_fallback toolchain and also hides the exact
+    # runtime DLLs Astra's deployment scanner is designed to inventory. Use the
+    # toolchain defaults instead and let DeployRuntimeDependencies.cmake deploy
+    # any resulting non-system imports beside the executable.
+    foreach(ASTRA_LINK_PROPERTY LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+        get_target_property(ASTRA_ASSIMP_LINK_LIBRARIES assimp ${ASTRA_LINK_PROPERTY})
+        if(ASTRA_ASSIMP_LINK_LIBRARIES)
+            list(FILTER ASTRA_ASSIMP_LINK_LIBRARIES EXCLUDE REGEX
+                "^(-static-libgcc|-static-libstdc\\+\\+|-Wl,-Bstatic|-lstdc\\+\\+|-lwinpthread)$")
+            set_target_properties(assimp PROPERTIES
+                ${ASTRA_LINK_PROPERTY} "${ASTRA_ASSIMP_LINK_LIBRARIES}")
+        endif()
+    endforeach()
+endif()
+
+add_library(astra_asset_import STATIC
+    src/scene/AssetImport.cpp
+    src/core/Log.cpp
+)
+target_link_libraries(astra_asset_import PUBLIC astra_math assimp::assimp)
+target_compile_features(astra_asset_import PUBLIC cxx_std_17)
 
 # The renderer is intentionally Windows-only. Portable tests remain buildable on
 # other hosts so math and culling can be validated without pretending to run D3D.
@@ -110,7 +229,6 @@ if(NOT ASTRA_DIRECTX11_LIBRARIES_OK)
 Rerun CMake from MSYS2 UCRT64 in a fresh build directory. See README.md and the configure log above.]=])
 endif()
 
-include(FetchContent)
 FetchContent_Declare(lua
     GIT_REPOSITORY https://github.com/lua/lua.git
     GIT_TAG v5.4.7
@@ -164,9 +282,11 @@ set(ASTRA_SOURCES
     src/main.cpp
     src/audio/AudioSystem.cpp
     src/editor/Editor.cpp
+    src/editor/EditorCamera.cpp
+    src/editor/AssetCatalog.cpp
+    src/editor/GameExporter.cpp
     src/core/FileSystem.cpp
     src/core/Input.cpp
-    src/core/Log.cpp
     src/core/Timer.cpp
     src/core/Window.cpp
     src/graphics/Graphics.cpp
@@ -179,7 +299,10 @@ set(ASTRA_SOURCES
     src/scene/Material.cpp
     src/scene/Model.cpp
     src/scene/ModelLoader.cpp
+    src/scene/ModelDependencyValidator.cpp
     src/scene/Scene.cpp
+    src/scene/SceneSerializer.cpp
+    src/scene/SceneRuntime.cpp
     src/scripting/ScriptEngine.cpp
 )
 
@@ -197,7 +320,7 @@ target_compile_definitions(astra PRIVATE
     _CRT_SECURE_NO_WARNINGS
     ASTRA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
-target_link_libraries(astra PRIVATE lua astra_imgui ${ASTRA_DIRECTX_LIBRARIES})
+target_link_libraries(astra PRIVATE lua astra_imgui astra_asset_import ${ASTRA_DIRECTX_LIBRARIES} comdlg32 ole32)
 
 if(MSVC)
     # Keep C++17 and source encoding explicit with both v143 and v145 (VS 2026).

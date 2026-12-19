@@ -78,6 +78,18 @@ void SkinVertex(inout float3 position, inout float3 normal, inout float3 tangent
         return;
     }
 
+    const uint boneCount = min((uint)max(ObjectInfo.y, 0.0f), 64u);
+    float validWeightSum = 0.0f;
+    [loop]
+    for (int index = 0; index < 4; ++index) {
+        if (weights[index] > 0.0f && joints[index] < boneCount) {
+            validWeightSum += weights[index];
+        }
+    }
+    if (validWeightSum <= 0.00001f) {
+        return; // Unweighted/invalid vertices retain their bind pose.
+    }
+
     float4 skinnedPosition = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float3 skinnedNormal = float3(0.0f, 0.0f, 0.0f);
     float3 skinnedTangent = float3(0.0f, 0.0f, 0.0f);
@@ -85,11 +97,12 @@ void SkinVertex(inout float3 position, inout float3 normal, inout float3 tangent
     for (int index = 0; index < 4; ++index) {
         const float weight = weights[index];
         const uint joint = joints[index];
-        if (weight > 0.0f && joint < (uint)ObjectInfo.y) {
+        if (weight > 0.0f && joint < boneCount) {
+            const float normalizedWeight = weight / validWeightSum;
             const row_major float4x4 bone = Bones[joint];
-            skinnedPosition += weight * mul(bone, float4(position, 1.0f));
-            skinnedNormal += weight * TransformBoneNormal(bone, normal);
-            skinnedTangent += weight * TransformBoneNormal(bone, tangent);
+            skinnedPosition += normalizedWeight * mul(bone, float4(position, 1.0f));
+            skinnedNormal += normalizedWeight * TransformBoneNormal(bone, normal);
+            skinnedTangent += normalizedWeight * TransformBoneNormal(bone, tangent);
         }
     }
     position = skinnedPosition.xyz;

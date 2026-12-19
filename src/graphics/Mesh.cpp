@@ -69,6 +69,7 @@ void Mesh::Create(Graphics& graphics, const MeshData& data) {
         Primitive primitive;
         primitive.IndexCount = static_cast<std::uint32_t>(source.Indices.size());
         primitive.MaterialIndex = source.MaterialIndex;
+        primitive.HasSkinning = source.HasSkinning;
 
         D3D11_BUFFER_DESC indexDescription{};
         indexDescription.ByteWidth = static_cast<UINT>(source.Indices.size() * sizeof(std::uint32_t));

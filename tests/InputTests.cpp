@@ -40,6 +40,15 @@ int main() {
     expect(input.MouseDelta().x == 0 && input.MouseDelta().y == 0, "mouse delta clears logically");
     expect(!input.WasMousePressed(0) && input.IsMouseDown(0), "mouse state and latch are independent");
 
+    input.OnMouseWheel(120);
+    input.OnMouseWheel(-20);
+    expect(input.MouseWheel() == 100, "raw Win32 wheel deltas accumulate without unit conversion");
+    input.EndLogicalStep();
+    expect(input.MouseWheel() == 0, "wheel accumulation clears after a logical step");
+    input.OnMouseWheel(120);
+    input.ResetMouse(true);
+    expect(input.MouseWheel() == 0, "capture reset clears stale wheel input");
+
     input.OnKey(65, true, false);
     input.EndLogicalStep();
     input.ResetKeyboard(true);

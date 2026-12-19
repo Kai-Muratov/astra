@@ -48,6 +48,10 @@ float3 ACESFilmic(float3 color) {
         (color * (2.43f * color + 0.59f) + 0.14f));
 }
 
+float4 PresentPS(PostOutput input) : SV_TARGET {
+    return SceneTexture.Sample(LinearClamp, input.Uv);
+}
+
 float4 CompositePS(PostOutput input) : SV_TARGET {
     float3 color = SceneTexture.Sample(LinearClamp, input.Uv).rgb;
     color += BloomTexture.Sample(LinearClamp, input.Uv).rgb * BloomParams.y;

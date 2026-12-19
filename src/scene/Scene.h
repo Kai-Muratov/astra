@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,6 +27,7 @@ public:
     const Vec3& GetScale() const { return m_scale; }
 
     bool PlayAnimation(const std::string& name);
+    bool PlayAnimationAt(int index);
     bool HasAnimation(const std::string& name) const;
     void StopAnimation();
 
@@ -35,9 +37,17 @@ public:
     int SkinJointCount(int skinIndex) const;
 
     const std::string& Name() const { return m_name; }
+    void SetName(const std::string& name) { m_name = name; }
     const std::shared_ptr<Model>& GetModel() const { return m_model; }
     const Vec4& Tint() const { return m_tint; }
 
+    int ActiveAnimation() const { return m_activeAnimation; }
+    float AnimationTime() const { return m_animationTime; }
+    void SetAnimationTime(float time);
+
+    // Empty SourcePath plus PrimitiveKind identifies a procedural cube/plane.
+    std::filesystem::path SourcePath;
+    std::string PrimitiveKind;
     bool Visible = true;
     bool CastsShadow = true;
 
@@ -97,6 +107,11 @@ struct Scene {
     Vec3 GroundColor{0.12f, 0.10f, 0.08f};
     float AmbientIntensity = 0.45f;
     Vec3 ClearColor{0.025f, 0.035f, 0.055f};
+    bool SkyboxEnabled = true;
+    std::filesystem::path SkyboxPath;
+    float SkyboxIntensity = 1.0f;
+    float SkyboxRotationDegrees = 0.0f;
+    std::string ScriptPath = "scripts/demo.lua";
 
     void AddObject(const std::shared_ptr<SceneObject>& object) { Objects.push_back(object); }
     void BeginStep();
