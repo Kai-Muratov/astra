@@ -35,6 +35,7 @@
 #include "graphics/ResourceManager.h"
 #include "scene/Material.h"
 #include "scene/Scene.h"
+#include "scene/ScenePhysics.h"
 #include "scene/SceneRuntime.h"
 #include "scene/SceneSerializer.h"
 #include "scripting/ScriptEngine.h"
@@ -1480,6 +1481,98 @@ struct Editor::Impl {
         }
     }
 
+    void DrawPhysicsInspector(SceneObject& object) {
+        if (!ImGui::CollapsingHeader("Physics", ImGuiTreeNodeFlags_DefaultOpen)) return;
+        ScenePhysicsData value = object.Physics;
+        bool changed = ImGui::Checkbox("Enabled (simulate during Play)", &value.Enabled);
+        int motion = static_cast<int>(value.Motion);
+        const char* motionNames[] = {"Static", "Dynamic"};
+        if (ImGui::Combo("Motion", &motion, motionNames, 2)) {
+            value.Motion = static_cast<PhysicsMotion>(motion);
+            changed = true;
+        }
+        int shape = static_cast<int>(value.Shape);
+        const char* shapeNames[] = {"Box", "Sphere"};
+        if (ImGui::Combo("Collision shape", &shape, shapeNames, 2)) {
+            value.Shape = static_cast<PhysicsShape>(shape);
+            changed = true;
+        }
+        if (value.Shape == PhysicsShape::Box) {
+            changed |= ImGui::DragFloat3("Half extents (local)", &value.HalfExtents.x,
+                0.01f, 0.001f, 10000.0f);
+            ImGui::TextDisabled("Box scale is component-wise and uses absolute values.");
+        } else {
+            changed |= ImGui::DragFloat("Radius (local)", &value.Radius,
+                0.01f, 0.001f, 10000.0f);
+            ImGui::TextDisabled("Sphere object scale must be uniform.");
+        }
+        changed |= ImGui::DragFloat("Friction", &value.Friction, 0.01f, 0.0f, 10.0f);
+        changed |= ImGui::DragFloat("Restitution", &value.Restitution, 0.01f, 0.0f, 10.0f);
+        ImGui::BeginDisabled(value.Motion != PhysicsMotion::Dynamic);
+        changed |= ImGui::DragFloat("Mass (kg)", &value.Mass, 0.05f, 0.001f, 100000.0f);
+        changed |= ImGui::DragFloat("Linear damping", &value.LinearDamping, 0.01f, 0.0f, 100.0f);
+        changed |= ImGui::DragFloat("Angular damping", &value.AngularDamping, 0.01f, 0.0f, 100.0f);
+        changed |= ImGui::Checkbox("Allow sleeping", &value.AllowSleeping);
+        ImGui::EndDisabled();
+
+        if (changed) {
+            const auto positive = [](float scalar, float fallback) {
+                return std::isfinite(scalar) ? std::max(0.001f, scalar) : fallback;
+            };
+            const auto nonNegative = [](float scalar) {
+                return std::isfinite(scalar) ? std::max(0.0f, scalar) : 0.0f;
+            };
+            value.HalfExtents.x = positive(value.HalfExtents.x, 0.5f);
+            value.HalfExtents.y = positive(value.HalfExtents.y, 0.5f);
+            value.HalfExtents.z = positive(value.HalfExtents.z, 0.5f);
+            value.Radius = positive(value.Radius, 0.5f);
+            value.Mass = positive(value.Mass, 1.0f);
+            value.Friction = nonNegative(value.Friction);
+            value.Restitution = nonNegative(value.Restitution);
+            value.LinearDamping = nonNegative(value.LinearDamping);
+            value.AngularDamping = nonNegative(value.AngularDamping);
+            object.Physics = value;
+            Dirty = true;
+        }
+        std::string validationError;
+        if (!ValidateScenePhysics(object.Physics, validationError)) {
+            ImGui::TextColored({1.0f, 0.35f, 0.30f, 1.0f}, "%s", validationError.c_str());
+        }
+        if (object.Physics.Enabled) {
+            const Vec3 scale = object.GetScale();
+            const float x = std::fabs(scale.x);
+            const float y = std::fabs(scale.y);
+            const float z = std::fabs(scale.z);
+            const float largest = std::max(x, std::max(y, z));
+            const bool validScale = std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
+                x > 0.0f && y > 0.0f && z > 0.0f;
+            if (!validScale) {
+                ImGui::TextColored({1.0f, 0.35f, 0.30f, 1.0f}, "%s",
+                    "Physics requires finite, non-zero object scale.");
+            } else if (object.Physics.Shape == PhysicsShape::Sphere) {
+                const float tolerance = largest * 1.0e-5f;
+                if (std::fabs(x - y) > tolerance || std::fabs(x - z) > tolerance ||
+                    std::fabs(y - z) > tolerance) {
+                    ImGui::TextColored({1.0f, 0.35f, 0.30f, 1.0f}, "%s",
+                        "Sphere physics requires uniform object scale.");
+                }
+            }
+        }
+        if (!object.Physics.Enabled) {
+            ImGui::TextDisabled("Render only; no physics body is created.");
+        } else if (Playing) {
+            ImGui::TextDisabled("Changes apply on the next fixed physics step.");
+        } else {
+            ImGui::TextDisabled("The body is created lazily on the next Play step.");
+        }
+        if (object.Physics.Motion == PhysicsMotion::Dynamic) {
+            ImGui::TextDisabled("%s",
+                "Jolt drives Position/Rotation during Play; edits are pushed on resync.");
+        } else {
+            ImGui::TextDisabled("%s", "The static collider follows editor and script transforms.");
+        }
+    }
+
     void DrawObjectInspector(SceneObject& object) {
         char name[256]{};
         std::snprintf(name, sizeof(name), "%s", object.Name().c_str());
@@ -1503,6 +1596,7 @@ struct Editor::Impl {
         if (ImGui::DragFloat3("Scale", &scale.x, 0.02f, -100.0f, 100.0f)) object.SetScale(scale);
         Vec4 tint = object.Tint();
         if (ImGui::ColorEdit4("Object tint", &tint.x)) object.SetTint(tint);
+        DrawPhysicsInspector(object);
 
         const auto& model = object.GetModel();
         if (model) DrawModelMetadata(*model, object.SourcePath, &object, true);

@@ -1,6 +1,7 @@
 #include "editor/GameExporter.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -47,6 +48,7 @@ int main() {
     Write(project / "assets" / "shaders" / "Skybox.hlsl", "sky");
     Write(project / "assets" / "images" / "project.png", "image");
     Write(project / "scripts" / "game.lua", "function on_update(dt) end");
+    Write(project / "third_party" / "joltphysics-LICENSE.txt", "Jolt MIT notice\n");
     Write(project / "models" / "relative.obj", "object relative");
     Write(project / "models" / "relative.mtl", "newmtl relative");
     Write(project / "models" / "relative.bin", "relative buffer");
@@ -72,6 +74,12 @@ int main() {
     SceneObjectData object;
     object.Name = "hero";
     object.ModelPath = (external / "hero.fbx").string();
+    object.Physics.Enabled = true;
+    object.Physics.Shape = PhysicsShape::Sphere;
+    object.Physics.Motion = PhysicsMotion::Dynamic;
+    object.Physics.Radius = 0.75f;
+    object.Physics.Mass = 2.0f;
+    object.Physics.AllowSleeping = false;
     SceneMaterialData material;
     material.AlbedoTexture = (external / "Textures" / "albedo.png").string();
     material.NormalTexture = "assets/images/project.png";
@@ -101,6 +109,8 @@ int main() {
     Expect(std::filesystem::is_regular_file(output / "Game.exe"), "export writes Game.exe");
     Expect(std::filesystem::is_regular_file(output / "scene.astscene"), "export writes scene");
     Expect(std::filesystem::is_regular_file(output / "game.launch"), "export writes game launch marker");
+    Expect(Read(output / "third_party" / "joltphysics-LICENSE.txt") == "Jolt MIT notice\n",
+        "export includes the static Jolt license notice");
     std::ifstream launch(output / "game.launch");
     std::string launchLine;
     std::getline(launch, launchLine);
@@ -123,6 +133,13 @@ int main() {
             "external model path becomes project-relative");
         Expect(std::filesystem::is_regular_file(output / exportedObject.ModelPath),
             "rewritten model path exists in export");
+        Expect(exportedObject.Physics.Enabled &&
+            exportedObject.Physics.Shape == PhysicsShape::Sphere &&
+            exportedObject.Physics.Motion == PhysicsMotion::Dynamic &&
+            std::fabs(exportedObject.Physics.Radius - 0.75f) < 1.0e-5f &&
+            std::fabs(exportedObject.Physics.Mass - 2.0f) < 1.0e-5f &&
+            !exportedObject.Physics.AllowSleeping,
+            "exported scene preserves physics properties");
         Expect(std::filesystem::is_regular_file(
             (output / exportedObject.ModelPath).parent_path() / "Textures" / "albedo.png"),
             "local model texture relative layout is preserved");
@@ -424,6 +441,19 @@ int main() {
     Expect(!missingResult.Success && missingResult.Error.find("hero.fbx") != std::string::npos,
         "missing dependencies fail instead of producing a stale runnable export");
     std::filesystem::rename(savedModel, missingModel);
+
+    const auto license = project / "third_party" / "joltphysics-LICENSE.txt";
+    const auto savedLicense = project / "third_party" / "joltphysics-LICENSE.saved";
+    std::filesystem::rename(license, savedLicense);
+    GameExportRequest missingLicense = request;
+    missingLicense.OutputDirectory = root / "missing-license";
+    const GameExportResult missingLicenseResult = GameExporter::Export(missingLicense);
+    Expect(!missingLicenseResult.Success &&
+        missingLicenseResult.Error.find("joltphysics-LICENSE.txt") != std::string::npos,
+        "export fails rather than omitting the required Jolt license");
+    Expect(!std::filesystem::is_regular_file(missingLicense.OutputDirectory / "Game.exe"),
+        "missing license is rejected before a runnable executable is deployed");
+    std::filesystem::rename(savedLicense, license);
 
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);

@@ -67,6 +67,8 @@ public:
             std::filesystem::create_directories(m_output, code);
             if (code) throw std::runtime_error("Could not create export directory: " + code.message());
 
+            const std::filesystem::path joltLicense = "third_party/joltphysics-LICENSE.txt";
+            CopyFile(m_projectRoot / joltLicense, m_output / joltLicense);
             CopyFile(m_executable, m_output / "Game.exe");
             CopyDirectory(m_projectRoot / "assets", m_output / "assets", false);
             CopyDirectory(m_projectRoot / "scripts", m_output / "scripts", false);
@@ -104,7 +106,8 @@ public:
             WriteText(m_output / "README.txt",
                 "Astra exported game\r\n\r\nRun Game.exe. Keep this folder together.\r\n"
                 "Game input: WASD move, mouse drag rotates, Space plays positional audio.\r\n"
-                "The scene, scripts, shaders, models, textures and runtime DLLs are deployed beside Game.exe.\r\n");
+                "The scene, scripts, shaders, models, textures and runtime DLLs are deployed beside Game.exe.\r\n"
+                "Jolt Physics MIT notice: third_party/joltphysics-LICENSE.txt.\r\n");
             Record(m_output / "README.txt");
             Verify(portable);
             m_result.Success = m_result.Error.empty();
@@ -343,6 +346,7 @@ private:
     void Verify(const SceneData& scene) const {
         std::vector<std::filesystem::path> required = {
             m_output / "Game.exe", m_output / "scene.astscene", m_output / "game.launch",
+            m_output / "third_party" / "joltphysics-LICENSE.txt",
             m_output / "assets" / "shaders" / "Pbr.hlsl",
             m_output / "assets" / "shaders" / "Skybox.hlsl"
         };
