@@ -86,6 +86,13 @@ function(astra_add_portable_tests)
     target_link_libraries(astra_asset_catalog_tests PRIVATE astra_math)
     add_test(NAME astra_asset_catalog_tests COMMAND astra_asset_catalog_tests)
 
+    add_executable(astra_script_document_tests
+        tests/ScriptDocumentTests.cpp
+        src/editor/ScriptDocument.cpp
+    )
+    target_link_libraries(astra_script_document_tests PRIVATE astra_math)
+    add_test(NAME astra_script_document_tests COMMAND astra_script_document_tests)
+
     add_executable(astra_scene_serializer_tests
         tests/SceneSerializerTests.cpp
         src/scene/SceneSerializer.cpp
@@ -305,6 +312,7 @@ set(ASTRA_SOURCES
     src/editor/Editor.cpp
     src/editor/EditorCamera.cpp
     src/editor/AssetCatalog.cpp
+    src/editor/ScriptDocument.cpp
     src/editor/GameExporter.cpp
     src/core/FileSystem.cpp
     src/core/Input.cpp
