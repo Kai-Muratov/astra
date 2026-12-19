@@ -79,6 +79,13 @@ function(astra_add_portable_tests)
     target_link_libraries(astra_viewport_math_tests PRIVATE astra_math)
     add_test(NAME astra_viewport_math_tests COMMAND astra_viewport_math_tests)
 
+    add_executable(astra_procedural_sphere_tests
+        tests/ProceduralSphereTests.cpp
+        src/scene/ProceduralSphere.cpp
+    )
+    target_link_libraries(astra_procedural_sphere_tests PRIVATE astra_math)
+    add_test(NAME astra_procedural_sphere_tests COMMAND astra_procedural_sphere_tests)
+
     add_executable(astra_asset_catalog_tests
         tests/AssetCatalogTests.cpp
         src/editor/AssetCatalog.cpp
@@ -329,6 +336,7 @@ set(ASTRA_SOURCES
     src/scene/Model.cpp
     src/scene/ModelLoader.cpp
     src/scene/ModelDependencyValidator.cpp
+    src/scene/ProceduralSphere.cpp
     src/scene/Scene.cpp
     src/scene/SceneSerializer.cpp
     src/scene/SceneRuntime.cpp

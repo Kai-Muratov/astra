@@ -4,6 +4,7 @@
 
 #include "graphics/ResourceManager.h"
 #include "scene/Material.h"
+#include "scene/ProceduralSphere.h"
 
 namespace astra {
 namespace {
@@ -72,6 +73,26 @@ std::shared_ptr<Model> Model::CreatePlane(ResourceManager& resources,
     data.Primitives.resize(1);
     data.Primitives[0].Indices = {0, 1, 2, 0, 2, 3};
     return CreateProcedural(resources, material, "__procedural_plane_v1", data);
+}
+
+std::shared_ptr<Model> Model::CreateSphere(ResourceManager& resources,
+    const std::shared_ptr<Material>& material, std::uint32_t segments, std::uint32_t rings) {
+    const ProceduralSphereData sphere = CreateProceduralSphere(segments, rings);
+    MeshData data;
+    data.Vertices.reserve(sphere.Vertices.size());
+    for (const ProceduralSphereVertex& source : sphere.Vertices) {
+        Vertex vertex;
+        vertex.Position = source.Position;
+        vertex.Normal = source.Normal;
+        vertex.Tangent = source.Tangent;
+        vertex.Uv = source.Uv;
+        data.Vertices.push_back(vertex);
+    }
+    data.Primitives.resize(1);
+    data.Primitives[0].Indices = sphere.Indices;
+    const std::string key = "__procedural_sphere_" + std::to_string(segments) + "x" +
+        std::to_string(rings) + "_v1";
+    return CreateProcedural(resources, material, key, data);
 }
 
 } // namespace astra

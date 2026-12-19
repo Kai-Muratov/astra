@@ -57,6 +57,9 @@ struct Model {
         const std::shared_ptr<Material>& material);
     static std::shared_ptr<Model> CreatePlane(ResourceManager& resources,
         const std::shared_ptr<Material>& material);
+    static std::shared_ptr<Model> CreateSphere(ResourceManager& resources,
+        const std::shared_ptr<Material>& material, std::uint32_t segments = 32,
+        std::uint32_t rings = 16);
 };
 
 class ModelLoader {
