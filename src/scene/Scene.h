@@ -7,6 +7,7 @@
 
 #include "core/Math.h"
 #include "scene/Model.h"
+#include "scene/ScenePhysics.h"
 
 namespace astra {
 
@@ -50,6 +51,7 @@ public:
     std::string PrimitiveKind;
     bool Visible = true;
     bool CastsShadow = true;
+    ScenePhysicsData Physics;
 
 private:
     struct Pose {

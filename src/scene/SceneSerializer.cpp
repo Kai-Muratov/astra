@@ -17,7 +17,7 @@
 namespace astra {
 namespace {
 
-constexpr std::uint32_t kSceneVersion = 2;
+constexpr std::uint32_t kSceneVersion = 3;
 constexpr std::uint32_t kFirstSceneVersion = 1;
 constexpr std::uint32_t kMaxStringBytes = 1024 * 1024;
 constexpr std::uint32_t kMaxObjects = 100000;
@@ -69,10 +69,22 @@ public:
         String(value.AlbedoTexture); String(value.NormalTexture);
         String(value.OrmTexture); String(value.EmissiveTexture);
     }
+    void Physics(const ScenePhysicsData& value) {
+        std::string validationError;
+        if (!ValidateScenePhysics(value, validationError)) {
+            throw std::runtime_error("Cannot save invalid physics: " + validationError);
+        }
+        Bool(value.Enabled);
+        U8(static_cast<std::uint8_t>(value.Shape));
+        U8(static_cast<std::uint8_t>(value.Motion));
+        Vec3(value.HalfExtents);
+        F32(value.Radius); F32(value.Mass); F32(value.Friction); F32(value.Restitution);
+        F32(value.LinearDamping); F32(value.AngularDamping); Bool(value.AllowSleeping);
+    }
     void Object(const SceneObjectData& value) {
         String(value.Name); String(value.ModelPath); String(value.PrimitiveKind);
         Vec3(value.Position); Quat(value.Rotation); Vec3(value.Scale); Vec4(value.Tint);
-        Bool(value.Visible); Bool(value.CastsShadow);
+        Bool(value.Visible); Bool(value.CastsShadow); Physics(value.Physics);
         Count(value.Materials.size(), kMaxMaterials, "materials");
         for (const auto& material : value.Materials) Material(material);
     }
@@ -150,15 +162,28 @@ public:
         if (value.Mode > 2) Fail("Invalid material alpha mode");
         return value;
     }
-    SceneObjectData Object(bool includeClearFlags) {
+    ScenePhysicsData PhysicsValue() {
+        ScenePhysicsData value;
+        value.Enabled = Bool();
+        value.Shape = static_cast<PhysicsShape>(U8());
+        value.Motion = static_cast<PhysicsMotion>(U8());
+        value.HalfExtents = Vec3Value();
+        value.Radius = F32(); value.Mass = F32(); value.Friction = F32(); value.Restitution = F32();
+        value.LinearDamping = F32(); value.AngularDamping = F32(); value.AllowSleeping = Bool();
+        std::string validationError;
+        if (!ValidateScenePhysics(value, validationError)) Fail(validationError);
+        return value;
+    }
+    SceneObjectData Object(std::uint32_t version) {
         SceneObjectData value;
         value.Name = String(); value.ModelPath = String(); value.PrimitiveKind = String();
         value.Position = Vec3Value(); value.Rotation = QuatValue(); value.Scale = Vec3Value();
         value.Tint = Vec4Value(); value.Visible = Bool(); value.CastsShadow = Bool();
+        if (version >= 3) value.Physics = PhysicsValue();
         const std::uint32_t count = Count(kMaxMaterials, "materials");
         value.Materials.reserve(count);
         for (std::uint32_t index = 0; index < count; ++index) {
-            value.Materials.push_back(Material(includeClearFlags));
+            value.Materials.push_back(Material(version >= 2));
         }
         return value;
     }
@@ -277,7 +302,6 @@ bool SceneSerializer::Load(const std::filesystem::path& path, SceneData& scene,
         if (version < kFirstSceneVersion || version > kSceneVersion) {
             throw std::runtime_error("Unsupported Astra scene version");
         }
-        const bool includeClearFlags = version >= 2;
         SceneData parsed;
         parsed.ScriptPath = reader.String();
         parsed.Sun.Direction = reader.Vec3Value(); parsed.Sun.Color = reader.Vec3Value();
@@ -300,7 +324,7 @@ bool SceneSerializer::Load(const std::filesystem::path& path, SceneData& scene,
         const std::uint32_t objectCount = reader.Count(kMaxObjects, "objects");
         parsed.Objects.reserve(objectCount);
         for (std::uint32_t index = 0; index < objectCount; ++index) {
-            parsed.Objects.push_back(reader.Object(includeClearFlags));
+            parsed.Objects.push_back(reader.Object(version));
         }
         if (reader.Remaining() != 0) throw std::runtime_error("Unexpected trailing data in scene file");
         scene = std::move(parsed);

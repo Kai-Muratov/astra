@@ -153,6 +153,7 @@ SceneData CaptureScene(const Scene& scene, const Camera& editorCamera,
         objectData.Tint = object->Tint();
         objectData.Visible = object->Visible;
         objectData.CastsShadow = object->CastsShadow;
+        objectData.Physics = object->Physics;
         if (const auto& model = object->GetModel()) {
             for (const auto& material : model->Materials) {
                 if (material) objectData.Materials.push_back(CaptureMaterial(*material));
@@ -195,6 +196,10 @@ bool ApplyScene(const SceneData& data, Scene& scene, Camera& editorCamera,
             if (objectData.Name.empty()) throw std::runtime_error("Scene object has an empty name");
             if (!names.insert(objectData.Name).second) {
                 throw std::runtime_error("Duplicate scene object name: " + objectData.Name);
+            }
+            std::string physicsError;
+            if (!ValidateScenePhysics(objectData.Physics, physicsError)) {
+                throw std::runtime_error("Object '" + objectData.Name + "' has invalid physics: " + physicsError);
             }
 
             std::shared_ptr<Model> loaded;
@@ -244,6 +249,7 @@ bool ApplyScene(const SceneData& data, Scene& scene, Camera& editorCamera,
             object->SetTint(objectData.Tint);
             object->Visible = objectData.Visible;
             object->CastsShadow = objectData.CastsShadow;
+            object->Physics = objectData.Physics;
             object->SourcePath = objectData.ModelPath;
             object->PrimitiveKind = objectData.PrimitiveKind;
             rebuilt.AddObject(object);

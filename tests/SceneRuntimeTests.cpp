@@ -87,11 +87,26 @@ int main() {
     Scene original;
     auto object = std::make_shared<SceneObject>("hero", MakeImportedModel(resources));
     object->SourcePath = assetRoot / "models" / "hero.fbx";
+    object->Physics.Enabled = true;
+    object->Physics.Shape = PhysicsShape::Sphere;
+    object->Physics.Motion = PhysicsMotion::Dynamic;
+    object->Physics.Radius = 0.8f;
+    object->Physics.Mass = 3.0f;
+    object->Physics.Friction = 0.65f;
+    object->Physics.AllowSleeping = false;
     original.AddObject(object);
 
     SceneData captured = CaptureScene(original, editorCamera, gameCamera);
     Expect(captured.Objects.size() == 1 && captured.Objects[0].Materials.size() == 1,
         "capture includes the imported material");
+    Expect(captured.Objects[0].Physics.Enabled &&
+        captured.Objects[0].Physics.Shape == PhysicsShape::Sphere &&
+        captured.Objects[0].Physics.Motion == PhysicsMotion::Dynamic &&
+        Near(captured.Objects[0].Physics.Radius, 0.8f) &&
+        Near(captured.Objects[0].Physics.Mass, 3.0f) &&
+        Near(captured.Objects[0].Physics.Friction, 0.65f) &&
+        !captured.Objects[0].Physics.AllowSleeping,
+        "capture includes runtime physics properties");
     if (captured.Objects.empty() || captured.Objects[0].Materials.empty()) return EXIT_FAILURE;
     SceneMaterialData material = captured.Objects[0].Materials[0];
     Expect(material.AlbedoTexture.empty() && (material.ClearTextures & ClearAlbedoTexture) == 0,
@@ -118,6 +133,13 @@ int main() {
         resources, loader, materials, error), "apply succeeds: " + error);
     Expect(rebuilt.Objects.size() == 1, "apply creates one object");
     if (rebuilt.Objects.empty()) return EXIT_FAILURE;
+    Expect(rebuilt.Objects[0]->Physics.Enabled &&
+        rebuilt.Objects[0]->Physics.Shape == PhysicsShape::Sphere &&
+        rebuilt.Objects[0]->Physics.Motion == PhysicsMotion::Dynamic &&
+        Near(rebuilt.Objects[0]->Physics.Radius, 0.8f) &&
+        Near(rebuilt.Objects[0]->Physics.Mass, 3.0f) &&
+        !rebuilt.Objects[0]->Physics.AllowSleeping,
+        "apply restores runtime physics properties");
     const auto& appliedModel = rebuilt.Objects[0]->GetModel();
     Expect(appliedModel && appliedModel->Materials.size() == 1,
         "applied model contains its material");
@@ -168,6 +190,15 @@ int main() {
         "invalid replacement scene reports an error");
     Expect(sentinel.Objects.size() == 1 && sentinel.Objects[0]->Name() == "sentinel",
         "failed apply leaves the current scene untouched");
+
+    SceneData invalidPhysics = recaptured;
+    invalidPhysics.Objects[0].Physics.Radius = 0.0f;
+    Expect(!ApplyScene(invalidPhysics, sentinel, editorCamera, gameCamera,
+        resources, loader, materials, error) && !error.empty(),
+        "invalid physics replacement reports an error");
+    Expect(sentinel.Objects.size() == 1 && sentinel.Objects[0]->Name() == "sentinel" &&
+        !sentinel.Objects[0]->Physics.Enabled,
+        "invalid physics leaves the current scene untouched");
 
     SetAssetRootOverride({});
     std::error_code ignored;

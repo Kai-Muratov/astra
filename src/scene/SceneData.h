@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "scene/Camera.h"
+#include "scene/ScenePhysics.h"
 
 namespace astra {
 
@@ -50,6 +51,7 @@ struct SceneObjectData {
     Vec4 Tint{1.0f, 1.0f, 1.0f, 1.0f};
     bool Visible = true;
     bool CastsShadow = true;
+    ScenePhysicsData Physics;
     std::vector<SceneMaterialData> Materials;
 };
 
