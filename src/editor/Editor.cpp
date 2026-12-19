@@ -135,6 +135,7 @@ struct Editor::Impl {
     float PreviewTime = 0.0f;
     float PreviewYaw = 0.65f;
     float PreviewPitch = 0.35f;
+    float PreviewDistance = 4.5f;
 
     bool ContextCreated = false;
     bool Win32Initialized = false;
@@ -326,13 +327,16 @@ struct Editor::Impl {
             ImGuiID center = 0;
             ImGuiID bottom = 0;
             ImGui::DockBuilderSplitNode(centerAndBottom, ImGuiDir_Down, 0.30f, &bottom, &center);
+            ImGuiID assets = 0;
+            ImGuiID preview = 0;
+            ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.68f, &assets, &preview);
 
             ImGui::DockBuilderDockWindow("Toolbar", toolbar);
             ImGui::DockBuilderDockWindow("Hierarchy", hierarchy);
             ImGui::DockBuilderDockWindow("Inspector", inspector);
             ImGui::DockBuilderDockWindow("Scene / Game", center);
-            ImGui::DockBuilderDockWindow("Asset Browser", bottom);
-            ImGui::DockBuilderDockWindow("Preview", bottom);
+            ImGui::DockBuilderDockWindow("Asset Browser", assets);
+            ImGui::DockBuilderDockWindow("Preview", preview);
             ImGui::DockBuilderFinish(dockspaceId);
             LayoutInitialized = true;
         }
@@ -1381,19 +1385,18 @@ struct Editor::Impl {
         }
     }
 
-    void UpdatePreviewCamera() {
-        const float distance = 4.5f;
-        const float horizontal = distance * std::cos(PreviewPitch);
+    void UpdatePreviewCamera(float aspectRatio) {
+        const float horizontal = PreviewDistance * std::cos(PreviewPitch);
         PreviewCamera.Position = {
             horizontal * std::sin(PreviewYaw),
-            distance * std::sin(PreviewPitch),
+            PreviewDistance * std::sin(PreviewPitch),
             horizontal * std::cos(PreviewYaw)};
         PreviewCamera.Target = {};
         PreviewCamera.Up = {0.0f, 1.0f, 0.0f};
         PreviewCamera.FieldOfViewDegrees = 45.0f;
         PreviewCamera.NearPlane = 0.01f;
         PreviewCamera.FarPlane = 100.0f;
-        PreviewCamera.AspectRatio = 1.0f;
+        PreviewCamera.AspectRatio = std::max(0.01f, aspectRatio);
     }
 
     void OpenPreview(const std::filesystem::path& path, AssetKind kind) {
@@ -1406,6 +1409,9 @@ struct Editor::Impl {
         PreviewTime = 0.0f;
         PreviewClipIndex = 0;
         PreviewPlaying = true;
+        PreviewYaw = 0.65f;
+        PreviewPitch = 0.35f;
+        PreviewDistance = 4.5f;
         if (kind == AssetKind::Image) {
             PreviewImage = Resources ? Resources->LoadTexture(path, true) : nullptr;
             if (!PreviewImage) SetStatus("Could not decode image preview: " + path.string(), true);
@@ -1444,29 +1450,42 @@ struct Editor::Impl {
             PreviewRenderer->Initialize(*Gfx, *Resources, 512);
             PreviewRenderer->Resize(384, 384);
         }
-        UpdatePreviewCamera();
+        UpdatePreviewCamera(1.0f);
     }
 
     void BuildPreview() {
-        if (!ImGui::Begin("Preview", nullptr, ImGuiWindowFlags_NoCollapse)) {
+        if (!ImGui::Begin("Preview", nullptr, ImGuiWindowFlags_NoCollapse |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImGui::End();
             return;
         }
         if (!PreviewVisible) {
             ImGui::TextDisabled("Double-click a model or image in Asset Browser.");
-            ImGui::TextDisabled("FBX/glTF animation clips can be played and scrubbed here.");
+            ImGui::TextDisabled("This panel stays visible beside the browser.");
+            ImGui::TextDisabled("Drag to orbit; use the wheel to zoom.");
             ImGui::End();
             return;
         }
-        if (ImGui::Button("Close")) PreviewVisible = false;
+        if (ImGui::Button("Clear")) {
+            PreviewVisible = false;
+            PreviewObject.reset();
+            PreviewImage.reset();
+            ImGui::End();
+            return;
+        }
         ImGui::SameLine();
         ImGui::TextDisabled("%s", PreviewPath.generic_string().c_str());
         if (PreviewKind == AssetKind::Image) {
             if (PreviewImage) {
-                const float aspect = static_cast<float>(PreviewImage->Width()) /
-                    std::max(1u, PreviewImage->Height());
-                const float width = std::max(64.0f, std::min(384.0f, ImGui::GetContentRegionAvail().x));
-                ImGui::Image(TextureRef(PreviewImage->View()), {width, width / aspect});
+                const float imageWidth = static_cast<float>(PreviewImage->Width());
+                const float imageHeight = static_cast<float>(PreviewImage->Height());
+                const ImVec2 available = ImGui::GetContentRegionAvail();
+                const float maxWidth = std::max(32.0f, available.x);
+                const float maxHeight = std::max(32.0f, available.y - 54.0f);
+                const float fit = std::min(maxWidth / std::max(1.0f, imageWidth),
+                    maxHeight / std::max(1.0f, imageHeight));
+                ImGui::Image(TextureRef(PreviewImage->View()),
+                    {std::max(1.0f, imageWidth * fit), std::max(1.0f, imageHeight * fit)});
                 ImGui::Text("%ux%u, %u mip(s)", PreviewImage->Width(), PreviewImage->Height(),
                     PreviewImage->MipLevels());
                 if (ImGui::Button("Set as scene skybox")) {
@@ -1516,17 +1535,40 @@ struct Editor::Impl {
             } else {
                 ImGui::TextDisabled("No animation clips in this model");
             }
-            UpdatePreviewCamera();
+            if (ImGui::Button("Reset view")) {
+                PreviewYaw = 0.65f;
+                PreviewPitch = 0.35f;
+                PreviewDistance = 4.5f;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("LMB orbit / wheel zoom");
+            const ImVec2 available = ImGui::GetContentRegionAvail();
+            const ImVec2 imageSize = {
+                std::max(32.0f, std::min(1024.0f, std::floor(available.x))),
+                std::max(32.0f, std::min(1024.0f, std::floor(available.y - 54.0f)))
+            };
+            const auto width = static_cast<std::uint32_t>(imageSize.x);
+            const auto height = static_cast<std::uint32_t>(imageSize.y);
+            if (PreviewRenderer->OutputWidth() != width || PreviewRenderer->OutputHeight() != height) {
+                PreviewRenderer->Resize(width, height);
+            }
+            UpdatePreviewCamera(imageSize.x / imageSize.y);
             PreviewRenderer->Render(PreviewScene, PreviewCamera, 1.0f,
                 static_cast<float>(ImGui::GetTime()));
             if (PreviewRenderer->Output()) {
-                ImGui::Image(TextureRef(PreviewRenderer->Output()), {256.0f, 256.0f});
+                ImGui::Image(TextureRef(PreviewRenderer->Output()), imageSize);
                 if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(0)) {
                     const ImVec2 delta = ImGui::GetIO().MouseDelta;
                     PreviewYaw -= delta.x * 0.008f;
                     PreviewPitch = std::max(-1.35f, std::min(1.35f, PreviewPitch + delta.y * 0.008f));
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drag to orbit the preview camera");
+                if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0.0f) {
+                    PreviewDistance = std::max(1.8f, std::min(40.0f,
+                        PreviewDistance * std::pow(0.9f, ImGui::GetIO().MouseWheel)));
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Drag to orbit; wheel to zoom; aspect %.3f", PreviewCamera.AspectRatio);
+                }
             }
             ImGui::TextDisabled("%zu mesh(es), %zu material(s), %zu animation clip(s)",
                 model ? model->Meshes.size() : 0, model ? model->Materials.size() : 0,
