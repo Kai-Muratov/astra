@@ -21,6 +21,7 @@
 - Тёмный Unity-like editor на **Dear ImGui 1.92.9b docking**: Toolbar, Hierarchy, Scene/Game tabs, Inspector, **Asset Browser** и отдельная видимая **Preview** в одном OS-окне.
 - Scene render в offscreen texture/SRV; Play/Stop приостанавливает Lua, animation и effects, но не rendering/UI. Inspector редактирует transforms, materials, lights, cameras, skybox и audio.
 - Create Cube/Plane/Model, drag-and-drop placement, Duplicate/Delete, instant и animated fly-to focus по mesh bounds, versioned `.astscene` Save/Open/New с atomic save.
+- On-scene **Translate/Rotate gizmo** для выбранного object: world X/Y/Z arrows двигают позицию, кольца вращают quaternion вокруг pivot; Toolbar переключает режимы, drag блокирует camera navigation и ordinary picking, изменения попадают в scene Dirty/Save.
 - Asset Browser рекурсивно показывает project files с type icons и real image thumbnails; один клик открывает model/image/audio/Astra `.material` в общей Preview: models рендерятся с correct aspect ratio и animation player, materials — на процедурной UV-сфере с теми же lighting/orbit/zoom, images отображаются без обрезки, audio имеет Play/Pause/Stop, seek и volume. Wavefront `.mtl` остаётся OBJ dependency и не ошибочно читается как Astra material.
 - Простой docked **Script Editor** для `.lua`: double-click asset или Inspector → Edit Script, динамический multiline text, Open/Save/Reload, dirty protection и atomic save. Save не выполняет код; Reload Scene Script явно reset-ит Lua state после сохранения.
 - Procedural или equirectangular image **skybox** с intensity/rotation и отдельный game present pass; PBR lighting остаётся forward Cook–Torrance + hemisphere ambient.
@@ -32,7 +33,7 @@
 ```text
 src/
   core/        Math, Timer, Input, Window, Log, FileSystem
-  editor/      Docking UI, camera controller, Asset Catalog, previews and GameExporter
+  editor/      Docking UI, camera controller, GizmoMath, Asset Catalog, previews and GameExporter
   graphics/    Device, Mesh, Texture, Shader, ResourceManager, Renderer
   scene/       Camera, Frustum, Material, Model/OBJ/FBX/glTF, ProceduralSphere,
                Animation, Scene, SceneData/SceneSerializer/SceneRuntime
@@ -46,7 +47,7 @@ assets/
   audio/       Локальные демо-WAV
 scripts/       demo.lua
 tests/         Math/frustum, animation, input, audio transport, filesystem, OBJ/FBX
-               import, camera, procedural sphere, asset catalog, script document,
+               import, camera, gizmo math, procedural sphere, asset catalog, script document,
                scene runtime/serialization and export tests
 cmake/         PE import inventory and runtime-DLL deployment
 third_party/   cgltf, stb_image, miniaudio, Dear ImGui, Assimp license
@@ -253,16 +254,16 @@ Press latches переживают render frames без fixed step, поэтом
 - Skinned primitives не инстанцируются между разными bone palettes. Transparent objects не инстанцируются, чтобы сохранить back-to-front порядок. В mixed glTF mesh node transform сохраняется только у unskinned primitives.
 - Bounding sphere skinned mesh консервативно расширен, но экстремальная анимация может потребовать пользовательских bounds.
 - Это Forward renderer, не полноценный Forward+ с clustered light grids; нет physics engine, SSR/SSAO/TAA и tessellation.
-- Базовый placement сейчас через Create/drag-and-drop и numeric Inspector; визуального move/rotate/scale gizmo и undo/redo пока нет.
+- Базовый placement доступен через Create/drag-and-drop, numeric Inspector и world-axis Translate/Rotate gizmo; scale gizmo и undo/redo пока нет. Native mouse-feel и visual placement gizmo нужно проверить на Windows.
 - Skybox рисует background, но не заменяет полноценный prefiltered IBL/probe baking.
-- Embedded FBX texture decoding и GPU-результат новых OBJ/FBX/skybox/model/material Preview pass нужно проверить на реальном D3D11 device; CPU import и procedural-sphere fixtures не доказывают визуальную корректность.
+- Embedded FBX texture decoding, GPU-результат новых OBJ/FBX/skybox/model/material Preview pass и interactive gizmo placement нужно проверить на реальном D3D11 device; CPU import, gizmo math и procedural-sphere fixtures не доказывают визуальную корректность или native mouse-feel.
 
 ## Проверки
 
 В текущем Linux sandbox выполнено:
 
-- Fresh cross-сборка и линковка `astra.exe` для **x86_64-windows-gnu** через Zig/Clang завершила **243/243 build steps**, включая Lua, Assimp, editor, universal Preview, material sphere, Script Editor, scene runtime, skybox, game export code и Windows test executables; post-build PE scan завершился с `OK`. Windows tests скомпилированы, но в Linux sandbox не запускались.
-- Fresh portable и sanitized builds завершили по **174/174 steps**. `ctest`: **14/14** portable test executables — math/frustum, animation, input, audio transport, FileSystem isolation, OBJ/FBX AssetImport, EditorCamera, ViewportMath, ProceduralSphere, AssetCatalog, ScriptDocument, SceneSerializer, SceneRuntime и GameExporter. Audio tests используют real WAV и miniaudio null backend для silent load, Play/Pause/Stop/restart, pause cursor, seek, duration/volume и независимости от music/simulation pause; AssetCatalog tests проверяют one-click Preview routing, включая `.material` и отказ от standalone `.mtl`. ProceduralSphere tests проверяют unit positions/normals, orthonormal tangents, UV seam/poles, index bounds, nondegenerate triangles и outward winding. ScriptDocument tests проверяют exact text/CRLF bytes, dirty baseline, Open/Reload failure preservation, NUL/size limits, atomic save и сохранность original file при failure. Остальные tests покрывают camera movement/focus/fly-to, NDC/depth/frustum order, near-plane grid clipping и thumbnail aspect fit, recursive catalog, atomic/bounds-checked scene round-trip, texture overrides, skinning transforms, deployed-root isolation и export dependency rewriting/failure cases. Та же ревизия прошла **14/14** с ASan/UBSan и leak detection. Null backend, ProceduralSphere и SceneRuntime tests не создают D3D resources, не доказывают слышимый вывод на физическом device или правильный sphere shading и не заменяют native rendering validation.
+- Fresh cross-сборка и линковка `astra.exe` для **x86_64-windows-gnu** через Zig/Clang завершила **247/247 build steps**, включая Lua, Assimp, editor, universal Preview, material sphere, transform gizmo, Script Editor, scene runtime, skybox, game export code и Windows test executables; post-build PE scan завершился с `OK`. Windows tests скомпилированы, но в Linux sandbox не запускались.
+- Fresh portable и sanitized builds завершили по **177/177 steps**. `ctest`: **15/15** portable test executables — math/frustum, animation, input, audio transport, FileSystem isolation, OBJ/FBX AssetImport, EditorCamera, ViewportMath, GizmoMath, ProceduralSphere, AssetCatalog, ScriptDocument, SceneSerializer, SceneRuntime и GameExporter. Audio tests используют real WAV и miniaudio null backend для silent load, Play/Pause/Stop/restart, pause cursor, seek, duration/volume и независимости от music/simulation pause; AssetCatalog tests проверяют one-click Preview routing, включая `.material` и отказ от standalone `.mtl`. GizmoMath tests проверяют RH projection/screen-ray round trip, ray/plane failures, screen-segment hit testing, off-axis translate, world-axis rotation composition, непрерывность через ±180° и сохранность transform при failed update. ProceduralSphere tests проверяют unit positions/normals, orthonormal tangents, UV seam/poles, index bounds, nondegenerate triangles и outward winding. ScriptDocument tests проверяют exact text/CRLF bytes, dirty baseline, Open/Reload failure preservation, NUL/size limits, atomic save и сохранность original file при failure. Остальные tests покрывают camera movement/focus/fly-to, NDC/depth/frustum order, near-plane grid clipping и thumbnail aspect fit, recursive catalog, atomic/bounds-checked scene round-trip, texture overrides, skinning transforms, deployed-root isolation и export dependency rewriting/failure cases. Та же ревизия прошла **15/15** с ASan/UBSan и leak detection. Null backend, GizmoMath, ProceduralSphere и SceneRuntime tests не создают D3D resources, не доказывают слышимый вывод на физическом device, правильный sphere shading или native gizmo mouse-feel и не заменяют native rendering/interaction validation.
 - Все **10 текущих HLSL entry points** (`Pbr`, `Shadow`, `Post` включая `PresentPS`, `Skybox`) прошли glslang HLSL→SPIR-V compilation. Ранее также выполнялись Lua syntax/mock API test и ImGui DockBuilder smoke test. Ни static shader compilation, ни старые smoke tests **не заменяют native D3D11/D3DCompileFromFile runtime validation** текущей ревизии.
 - PE scanner запущен на реальном cross-built `astra.exe`; ранее recursive mock chain и missing-DLL fault injection проверяли `OK`/`INCOMPLETE` поведение. Текущий portable export smoke с real cross-built PE payload создал **22 файла без warnings**, а exported **scene v2** успешно прочитан обратно с двумя procedural objects. Сам Windows PE в Linux не запускался.
 - PNG signatures/dimensions и WAV format/sample ranges проверены скриптом для base assets.

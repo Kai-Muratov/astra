@@ -1,11 +1,13 @@
 #include "editor/Editor.h"
 #include "editor/EditorCamera.h"
+#include "editor/GizmoMath.h"
 
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -80,16 +82,12 @@ bool ScriptInputTextMultiline(const char* label, std::string& text, const ImVec2
 
 bool ProjectToScreen(const Camera& camera, const Vec3& world,
     const ImVec2& origin, const ImVec2& size, ImVec2& result) {
-    const Vec4 clip = camera.ViewProjection().Transform({world, 1.0f});
-    if (clip.w <= 0.0001f || clip.z < 0.0f) return false;
-    const float inverseW = 1.0f / clip.w;
-    const float x = clip.x * inverseW;
-    const float y = clip.y * inverseW;
-    result = {
-        origin.x + (x * 0.5f + 0.5f) * size.x,
-        origin.y + (0.5f - y * 0.5f) * size.y
-    };
-    return std::isfinite(result.x) && std::isfinite(result.y);
+    Vec2 projected{};
+    if (!ProjectWorldToScreen(camera, world, {origin.x, origin.y}, {size.x, size.y}, projected)) {
+        return false;
+    }
+    result = {projected.x, projected.y};
+    return true;
 }
 
 std::shared_ptr<Model> CloneModel(const std::shared_ptr<Model>& source) {
@@ -280,6 +278,16 @@ struct Editor::Impl {
     std::uint32_t RequestedHeight = 720;
     ImVec2 ViewportOrigin{};
     ImVec2 ViewportSize{1.0f, 1.0f};
+
+    GizmoMode ActiveGizmoMode = GizmoMode::Translate;
+    GizmoDragState GizmoDrag{};
+    std::size_t GizmoDragObject = kNoSelection;
+    bool GizmoInteractedThisFrame = false;
+    GizmoAxis HoveredGizmoAxis = GizmoAxis::None;
+    bool GizmoGeometryValid = false;
+    Vec2 GizmoScreenCenter{};
+    std::array<GizmoScreenSegment, 3> GizmoTranslateSegments{};
+    std::array<std::vector<GizmoScreenSegment>, 3> GizmoRotateSegments{};
 
     SelectionKind Selection = SelectionKind::None;
     std::size_t SelectionIndex = kNoSelection;
@@ -515,6 +523,19 @@ struct Editor::Impl {
         ImGui::TextDisabled("|");
         ImGui::SameLine();
         ImGui::Checkbox("Grid", &ShowGrid);
+        ImGui::SameLine();
+        ImGui::TextDisabled("|");
+        ImGui::SameLine();
+        int gizmoMode = static_cast<int>(ActiveGizmoMode);
+        ImGui::BeginDisabled(GizmoDrag.Active);
+        ImGui::RadioButton("Translate", &gizmoMode, static_cast<int>(GizmoMode::Translate));
+        ImGui::SameLine();
+        ImGui::RadioButton("Rotate", &gizmoMode, static_cast<int>(GizmoMode::Rotate));
+        ImGui::EndDisabled();
+        ActiveGizmoMode = static_cast<GizmoMode>(gizmoMode);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Scene gizmo: drag world X/Y/Z arrows to translate or rings to rotate");
+        }
         ImGui::SameLine();
         ImGui::Text("%.0f FPS", ImGui::GetIO().Framerate);
         ImGui::SameLine();
@@ -986,25 +1007,254 @@ struct Editor::Impl {
         ImGui::PopClipRect();
     }
 
-    void DrawSelectionOverlay(const ImVec2& origin, const ImVec2& size) {
+    static const char* GizmoAxisName(GizmoAxis axis) {
+        switch (axis) {
+        case GizmoAxis::X: return "X";
+        case GizmoAxis::Y: return "Y";
+        case GizmoAxis::Z: return "Z";
+        case GizmoAxis::None:
+        default: return "";
+        }
+    }
+
+    static ImU32 GizmoAxisColor(GizmoAxis axis, bool highlighted) {
+        switch (axis) {
+        case GizmoAxis::X:
+            return highlighted ? IM_COL32(255, 145, 145, 255) : IM_COL32(235, 75, 85, 255);
+        case GizmoAxis::Y:
+            return highlighted ? IM_COL32(145, 255, 175, 255) : IM_COL32(80, 210, 120, 255);
+        case GizmoAxis::Z:
+            return highlighted ? IM_COL32(145, 200, 255, 255) : IM_COL32(70, 140, 245, 255);
+        case GizmoAxis::None:
+        default: return IM_COL32(255, 255, 255, 255);
+        }
+    }
+
+    void BuildGizmoGeometry(const ImVec2& origin, const ImVec2& size) {
+        GizmoGeometryValid = false;
+        for (GizmoScreenSegment& segment : GizmoTranslateSegments) segment = {};
+        for (auto& segments : GizmoRotateSegments) segments.clear();
         if (Selection != SelectionKind::Object || SelectionIndex >= ActiveScene->Objects.size()) return;
         const auto& object = ActiveScene->Objects[SelectionIndex];
         if (!object) return;
-        Vec3 center{};
-        float radius = 0.0f;
-        if (!ObjectBounds(*object, center, radius)) return;
-        ImVec2 point = {};
-        if (!ProjectToScreen(Cameras[0], center, origin, size, point)) return;
+
+        const Camera& camera = Cameras[0];
+        const Vec3 center = object->GetPosition();
+        const Mat4 view = camera.View();
+        const float depth = -view.Transform({center, 1.0f}).z;
+        if (depth <= camera.NearPlane) return;
+        if (!ProjectWorldToScreen(camera, center, {origin.x, origin.y}, {size.x, size.y},
+            GizmoScreenCenter)) return;
+        const float worldPerPixel = 2.0f * depth *
+            std::tan(Radians(camera.FieldOfViewDegrees) * 0.5f) / std::max(1.0f, size.y);
+        if (!(worldPerPixel > 0.0f) || !std::isfinite(worldPerPixel)) return;
+        const float axisLength = 78.0f * worldPerPixel;
+        const float ringRadius = 56.0f * worldPerPixel;
+
+        for (int index = 0; index < 3; ++index) {
+            const GizmoAxis axis = static_cast<GizmoAxis>(index);
+            const Vec3 direction = GizmoAxisVector(axis);
+            Vec3 start = center;
+            Vec3 end = center + direction * axisLength;
+            if (!ClipLineToNearPlane(view, camera.NearPlane, start, end)) continue;
+            Vec2 screenStart{};
+            Vec2 screenEnd{};
+            if (ProjectWorldToScreen(camera, start, {origin.x, origin.y}, {size.x, size.y}, screenStart) &&
+                ProjectWorldToScreen(camera, end, {origin.x, origin.y}, {size.x, size.y}, screenEnd)) {
+                GizmoTranslateSegments[index] = {screenStart, screenEnd, true};
+            }
+        }
+
+        constexpr int kRingSlices = 48;
+        for (int index = 0; index < 3; ++index) {
+            const Vec3 axis = GizmoAxisVector(static_cast<GizmoAxis>(index));
+            const Vec3 helper = std::fabs(axis.y) < 0.9f
+                ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+            const Vec3 u = Normalize(Cross(axis, helper));
+            const Vec3 v = Normalize(Cross(axis, u));
+            auto ringPoint = [&](int slice) {
+                const float angle = 2.0f * kPi * static_cast<float>(slice) /
+                    static_cast<float>(kRingSlices);
+                return center + (u * std::cos(angle) + v * std::sin(angle)) * ringRadius;
+            };
+            auto& segments = GizmoRotateSegments[index];
+            segments.reserve(kRingSlices);
+            for (int slice = 0; slice < kRingSlices; ++slice) {
+                Vec3 start = ringPoint(slice);
+                Vec3 end = ringPoint(slice + 1);
+                if (!ClipLineToNearPlane(view, camera.NearPlane, start, end)) continue;
+                Vec2 screenStart{};
+                Vec2 screenEnd{};
+                if (ProjectWorldToScreen(camera, start, {origin.x, origin.y},
+                    {size.x, size.y}, screenStart) &&
+                    ProjectWorldToScreen(camera, end, {origin.x, origin.y},
+                    {size.x, size.y}, screenEnd)) {
+                    segments.push_back({screenStart, screenEnd, true});
+                }
+            }
+        }
+        GizmoGeometryValid = true;
+    }
+
+    void DrawGizmo() {
+        if (!GizmoGeometryValid) return;
         ImDrawList* drawList = ImGui::GetWindowDrawList();
-        ImGui::PushClipRect(origin, {origin.x + size.x, origin.y + size.y}, true);
-        drawList->AddCircle(point, 7.0f, IM_COL32(240, 190, 70, 230), 20, 1.5f);
-        drawList->AddText({point.x + 10.0f, point.y - 8.0f}, IM_COL32(255, 220, 130, 255),
-            object->Name().c_str());
+        ImGui::PushClipRect(ViewportOrigin,
+            {ViewportOrigin.x + ViewportSize.x, ViewportOrigin.y + ViewportSize.y}, true);
+        const auto imPoint = [](const Vec2& point) { return ImVec2{point.x, point.y}; };
+        const GizmoAxis highlighted = GizmoDrag.Active ? GizmoDrag.Axis : HoveredGizmoAxis;
+        if (ActiveGizmoMode == GizmoMode::Translate) {
+            for (int index = 0; index < 3; ++index) {
+                const GizmoScreenSegment& segment = GizmoTranslateSegments[index];
+                if (!segment.Visible) continue;
+                const GizmoAxis axis = static_cast<GizmoAxis>(index);
+                const bool active = highlighted == axis;
+                const ImU32 color = GizmoAxisColor(axis, active);
+                const ImVec2 start = imPoint(segment.Start);
+                const ImVec2 end = imPoint(segment.End);
+                drawList->AddLine(start, end, color, active ? 3.0f : 2.0f);
+                const float dx = end.x - start.x;
+                const float dy = end.y - start.y;
+                const float length = std::sqrt(dx * dx + dy * dy);
+                if (length > 2.0f) {
+                    const float dirX = dx / length;
+                    const float dirY = dy / length;
+                    const ImVec2 base{end.x - dirX * 12.0f, end.y - dirY * 12.0f};
+                    const ImVec2 side{-dirY * 5.0f, dirX * 5.0f};
+                    drawList->AddTriangleFilled(end,
+                        {base.x + side.x, base.y + side.y},
+                        {base.x - side.x, base.y - side.y}, color);
+                    drawList->AddText({end.x + 7.0f, end.y - 14.0f}, color, GizmoAxisName(axis));
+                }
+            }
+        } else {
+            for (int index = 0; index < 3; ++index) {
+                const GizmoAxis axis = static_cast<GizmoAxis>(index);
+                const bool active = highlighted == axis;
+                const ImU32 color = GizmoAxisColor(axis, active);
+                bool labelDrawn = false;
+                for (const GizmoScreenSegment& segment : GizmoRotateSegments[index]) {
+                    if (!segment.Visible) continue;
+                    drawList->AddLine(imPoint(segment.Start), imPoint(segment.End), color,
+                        active ? 3.0f : 2.0f);
+                    if (!labelDrawn) {
+                        drawList->AddText({segment.End.x + 5.0f, segment.End.y - 13.0f},
+                            color, GizmoAxisName(axis));
+                        labelDrawn = true;
+                    }
+                }
+            }
+        }
+        const ImVec2 center = imPoint(GizmoScreenCenter);
+        drawList->AddCircle(center, 4.0f, IM_COL32(240, 240, 240, 230), 12, 1.5f);
+        if (Selection == SelectionKind::Object && SelectionIndex < ActiveScene->Objects.size() &&
+            ActiveScene->Objects[SelectionIndex]) {
+            drawList->AddText({center.x + 10.0f, center.y - 18.0f},
+                IM_COL32(255, 220, 130, 255), ActiveScene->Objects[SelectionIndex]->Name().c_str());
+        }
+        if (GizmoDrag.Active) {
+            const std::string label = std::string(ActiveGizmoMode == GizmoMode::Translate ?
+                "Translate " : "Rotate ") + GizmoAxisName(GizmoDrag.Axis);
+            drawList->AddText({center.x + 10.0f, center.y + 8.0f},
+                IM_COL32(255, 225, 145, 255), label.c_str());
+        }
         ImGui::PopClipRect();
+    }
+
+    void UpdateGizmoInteraction() {
+        HoveredGizmoAxis = GizmoAxis::None;
+        const ImVec2 mouseImage = ImGui::GetMousePos();
+        const Vec2 mouse{mouseImage.x, mouseImage.y};
+        if (GizmoDrag.Active) {
+            GizmoInteractedThisFrame = true;
+            if (GizmoDragObject >= ActiveScene->Objects.size() ||
+                Selection != SelectionKind::Object || SelectionIndex != GizmoDragObject ||
+                !ActiveScene->Objects[GizmoDragObject]) {
+                GizmoDrag.Active = false;
+                GizmoDragObject = kNoSelection;
+                SetStatus("Gizmo drag cancelled because the selected object changed", true);
+                return;
+            }
+            auto& object = ActiveScene->Objects[GizmoDragObject];
+            Vec3 rayOrigin{};
+            Vec3 rayDirection{};
+            if (ScreenPointToRay(Cameras[0], mouse,
+                {ViewportOrigin.x, ViewportOrigin.y}, {ViewportSize.x, ViewportSize.y},
+                rayOrigin, rayDirection)) {
+                Vec3 position = object->GetPosition();
+                Quat rotation = object->GetRotation();
+                if (UpdateGizmoDrag(GizmoDrag, rayOrigin, rayDirection, position, rotation)) {
+                    const Vec3 oldPosition = object->GetPosition();
+                    const Quat oldRotation = object->GetRotation();
+                    const bool positionChanged = LengthSquared(oldPosition - position) > 1.0e-12f;
+                    const bool rotationChanged = std::fabs(Dot(oldRotation, rotation)) < 0.999999f;
+                    if (positionChanged || rotationChanged) {
+                        object->SetPosition(position);
+                        object->SetRotation(rotation);
+                        Dirty = true;
+                    }
+                }
+            }
+            if (ImGui::IsMouseReleased(0) || !ImGui::IsMouseDown(0)) {
+                const std::string action = GizmoDrag.Mode == GizmoMode::Translate ?
+                    "Translate " : "Rotate ";
+                GizmoDrag.Active = false;
+                GizmoDragObject = kNoSelection;
+                SetStatus(action + GizmoAxisName(GizmoDrag.Axis) + " drag finished");
+            }
+            return;
+        }
+
+        GizmoDragObject = kNoSelection;
+        if (!GizmoGeometryValid || !ViewportHovered ||
+            (DeviceInput && DeviceInput->IsKeyDown(VK_MENU))) return;
+        const float centerX = mouse.x - GizmoScreenCenter.x;
+        const float centerY = mouse.y - GizmoScreenCenter.y;
+        if (centerX * centerX + centerY * centerY < 36.0f) return;
+
+        int hitAxis = static_cast<int>(GizmoAxis::None);
+        if (ActiveGizmoMode == GizmoMode::Translate) {
+            hitAxis = HitTestGizmoSegments(mouse, GizmoTranslateSegments, 9.0f);
+        } else {
+            float bestDistance = 7.0f * 7.0f;
+            for (int index = 0; index < 3; ++index) {
+                for (const GizmoScreenSegment& segment : GizmoRotateSegments[index]) {
+                    if (!segment.Visible) continue;
+                    const float distance = DistanceSquaredToSegment(
+                        mouse, segment.Start, segment.End);
+                    if (distance <= bestDistance) {
+                        bestDistance = distance;
+                        hitAxis = index;
+                    }
+                }
+            }
+        }
+        HoveredGizmoAxis = static_cast<GizmoAxis>(hitAxis);
+        if (HoveredGizmoAxis == GizmoAxis::None || !ImGui::IsMouseClicked(0)) return;
+
+        Vec3 rayOrigin{};
+        Vec3 rayDirection{};
+        if (!ScreenPointToRay(Cameras[0], mouse,
+            {ViewportOrigin.x, ViewportOrigin.y}, {ViewportSize.x, ViewportSize.y},
+            rayOrigin, rayDirection)) return;
+        const auto& object = ActiveScene->Objects[SelectionIndex];
+        if (BeginGizmoDrag(GizmoDrag, ActiveGizmoMode, HoveredGizmoAxis,
+            object->GetPosition(), object->GetPosition(), object->GetRotation(),
+            rayOrigin, rayDirection, Cameras[0].Position)) {
+            GizmoDragObject = SelectionIndex;
+            GizmoInteractedThisFrame = true;
+            CameraFlight.Cancel();
+            ViewportMouseOwner = false;
+        }
     }
 
     void DrawViewport(int viewportIndex) {
         ActiveViewport = viewportIndex;
+        if (viewportIndex != 0) {
+            GizmoGeometryValid = false;
+            GizmoDrag.Active = false;
+            GizmoDragObject = kNoSelection;
+        }
         const ImVec2 available = ImGui::GetContentRegionAvail();
         const ImVec2 imageSize = {
             std::max(1.0f, std::floor(available.x)),
@@ -1050,24 +1300,41 @@ struct Editor::Impl {
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         ImGui::PushClipRect(origin, {origin.x + imageSize.x, origin.y + imageSize.y}, true);
         if (!output) {
+            if (viewportIndex == 0) {
+                GizmoGeometryValid = false;
+                GizmoDrag.Active = false;
+                GizmoDragObject = kNoSelection;
+            }
             drawList->AddRectFilled(origin, {origin.x + imageSize.x, origin.y + imageSize.y},
                 IM_COL32(20, 24, 30, 255));
             drawList->AddText({origin.x + 12.0f, origin.y + 12.0f}, IM_COL32(220, 120, 120, 255),
                 "Viewport target is unavailable");
         } else {
             if (viewportIndex == 0 && ShowGrid) DrawGrid(Cameras[0], origin, imageSize);
-            if (viewportIndex == 0) DrawSelectionOverlay(origin, imageSize);
+            if (viewportIndex == 0) {
+                BuildGizmoGeometry(origin, imageSize);
+                UpdateGizmoInteraction();
+                if (GizmoInteractedThisFrame) {
+                    // The object is rendered after Editor::Build. Reproject the
+                    // overlay after a drag update so mesh and gizmo share the
+                    // same transform in this frame instead of lagging by one.
+                    BuildGizmoGeometry(origin, imageSize);
+                }
+                DrawGizmo();
+            }
             char heading[128];
-            std::snprintf(heading, sizeof(heading), "%s  |  %s  |  %.0f FPS",
-                viewportIndex == 0 ? "SCENE" : "GAME", Playing ? "RUNNING" : "PAUSED",
-                ImGui::GetIO().Framerate);
+            std::snprintf(heading, sizeof(heading), "%s  |  %s  |  %s  |  %.0f FPS",
+                viewportIndex == 0 ? "SCENE" : "GAME",
+                viewportIndex == 0 ? (ActiveGizmoMode == GizmoMode::Translate ?
+                    "Translate" : "Rotate") : "Runtime",
+                Playing ? "RUNNING" : "PAUSED", ImGui::GetIO().Framerate);
             const ImVec2 headingSize = ImGui::CalcTextSize(heading);
             drawList->AddRectFilled({origin.x + 6.0f, origin.y + 6.0f},
                 {origin.x + headingSize.x + 18.0f, origin.y + headingSize.y + 14.0f},
                 IM_COL32(10, 14, 20, 190));
             drawList->AddText({origin.x + 12.0f, origin.y + 10.0f}, IM_COL32(220, 230, 240, 255), heading);
             const char* help = viewportIndex == 0
-                ? "WASD/QE move | RMB look | Alt+LMB orbit | MMB pan | Wheel zoom | F / double-click focus"
+                ? "LMB select/gizmo | WASD/QE | RMB look | Alt+LMB orbit | MMB pan | Wheel | F focus"
                 : "Game input: WASD move | LMB drag rotate | Space positional sound";
             const ImVec2 helpSize = ImGui::CalcTextSize(help);
             drawList->AddRectFilled(
@@ -1616,18 +1883,9 @@ struct Editor::Impl {
     }
 
     bool ScreenRay(const ImVec2& mouse, Vec3& origin, Vec3& direction) const {
-        if (ViewportSize.x <= 0.0f || ViewportSize.y <= 0.0f) return false;
-        Mat4 inverseViewProjection;
-        if (!TryInverse(Cameras[0].ViewProjection(), inverseViewProjection)) return false;
-        const float x = ((mouse.x - ViewportOrigin.x) / ViewportSize.x) * 2.0f - 1.0f;
-        const float y = 1.0f - ((mouse.y - ViewportOrigin.y) / ViewportSize.y) * 2.0f;
-        const Vec4 nearClip = inverseViewProjection.Transform({x, y, 0.0f, 1.0f});
-        const Vec4 farClip = inverseViewProjection.Transform({x, y, 1.0f, 1.0f});
-        if (std::fabs(nearClip.w) <= kEpsilon || std::fabs(farClip.w) <= kEpsilon) return false;
-        origin = {nearClip.x / nearClip.w, nearClip.y / nearClip.w, nearClip.z / nearClip.w};
-        const Vec3 farPosition = {farClip.x / farClip.w, farClip.y / farClip.w, farClip.z / farClip.w};
-        direction = Normalize(farPosition - origin);
-        return LengthSquared(direction) > kEpsilon;
+        return ScreenPointToRay(Cameras[0], {mouse.x, mouse.y},
+            {ViewportOrigin.x, ViewportOrigin.y}, {ViewportSize.x, ViewportSize.y},
+            origin, direction);
     }
 
     void PickObject(const ImVec2& mouse) {
@@ -2257,6 +2515,8 @@ struct Editor::Impl {
     void Build() {
         if (!FrameActive) return;
         ScriptEditorFocused = false;
+        GizmoInteractedThisFrame = false;
+        HoveredGizmoAxis = GizmoAxis::None;
         BuildDockSpace();
         BuildToolbar();
         BuildHierarchy();
@@ -2271,7 +2531,7 @@ struct Editor::Impl {
             ImGui::IsKeyPressed(ImGuiKey_S, false);
         if (saveScriptShortcut) {
             SaveScript();
-        } else if (!io.WantTextInput) {
+        } else if (!io.WantTextInput && !GizmoInteractedThisFrame) {
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
                 if (io.KeyShift) SaveSceneAs();
                 else SaveScene();
@@ -2281,19 +2541,19 @@ struct Editor::Impl {
         }
         if (ImGui::IsAnyItemActive() && ImGui::IsMouseDown(0) && !ScriptEditorFocused) Dirty = true;
         if (ViewportMouseOwner && !ImGui::IsAnyMouseDown()) ViewportMouseOwner = false;
-        const bool clickedViewport = ViewportHovered &&
+        const bool clickedViewport = !GizmoInteractedThisFrame && ViewportHovered &&
             (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) || ImGui::IsMouseClicked(2));
         if (clickedViewport) ViewportMouseOwner = true;
         const bool mouseCaptureBlocked = io.WantCaptureMouse &&
             !ViewportHovered && !ViewportMouseOwner;
-        const bool mouseAllowed = !io.WantTextInput && !mouseCaptureBlocked &&
+        const bool mouseAllowed = !GizmoInteractedThisFrame && !io.WantTextInput && !mouseCaptureBlocked &&
             (ViewportMouseOwner || (ViewportHovered && !ImGui::IsAnyMouseDown()));
         // Scene is itself an ImGui window, so io.WantCaptureMouse alone would
         // disable the viewport. Mouse ownership below is viewport-specific;
         // keyboard input is deliberately limited to the hovered viewport.
         // Scene is an editor surface, not a text widget. WantCaptureKeyboard
         // can remain set by a docked ImGui window and must not disable WASD.
-        const bool keyboardAllowed = ViewportHovered && !io.WantTextInput;
+        const bool keyboardAllowed = !GizmoInteractedThisFrame && ViewportHovered && !io.WantTextInput;
         if (clickedViewport && ActiveViewport == 0 && ImGui::IsMouseClicked(0) &&
             DeviceInput && !DeviceInput->IsKeyDown(VK_MENU)) {
             PickObject(ImGui::GetMousePos());

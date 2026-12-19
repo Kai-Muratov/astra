@@ -77,6 +77,8 @@ int main() {
         {}, {0.0f, 0.0f, 1.0f}, hit), "ray parallel to a plane is rejected");
     expect(!IntersectRayPlane({0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f},
         {}, {0.0f, 0.0f, 1.0f}, hit), "plane intersection behind the ray is rejected");
+    expect(!ScreenPointToRay(camera, {50.0f, 50.0f}, {}, {0.0f, 100.0f},
+        rayOrigin, rayDirection), "empty viewport dimensions cannot produce a screen ray");
 
     expect(Near(DistanceSquaredToSegment({5.0f, 5.0f}, {0.0f, 0.0f}, {10.0f, 0.0f}), 25.0f),
         "segment distance measures the perpendicular interior hit");
@@ -118,6 +120,23 @@ int main() {
     expect(UpdateGizmoDrag(drag, rayOrigin, rayDirection, outputPosition, outputRotation) &&
         Near(outputPosition, {1.0f, 3.0f, 4.0f}),
         "translate supports negative movement from the same initial grab point");
+    const Vec3 offAxisCenter{1.0f, 2.0f, 3.0f};
+    const Vec3 offAxisCamera{5.0f, 4.0f, -4.0f};
+    GizmoDragState offAxisTranslate{};
+    rayDirection = RayThrough(offAxisCamera, offAxisCenter, rayOrigin);
+    expect(BeginGizmoDrag(offAxisTranslate, GizmoMode::Translate, GizmoAxis::Z,
+        offAxisCenter, {-2.0f, 0.0f, 5.0f}, Quat::Identity(),
+        rayOrigin, rayDirection, offAxisCamera), "off-axis Z translate drag begins");
+    rayDirection = RayThrough(offAxisCamera, offAxisCenter + Vec3{0.0f, 0.0f, 2.0f}, rayOrigin);
+    expect(UpdateGizmoDrag(offAxisTranslate, rayOrigin, rayDirection, outputPosition, outputRotation) &&
+        Near(outputPosition, {-2.0f, 0.0f, 7.0f}),
+        "off-axis translate preserves the initial object offset and moves only along Z");
+
+    GizmoDragState parallelTranslate{};
+    rayDirection = RayThrough(translateCamera, {}, rayOrigin);
+    expect(!BeginGizmoDrag(parallelTranslate, GizmoMode::Translate, GizmoAxis::Z, {}, {},
+        Quat::Identity(), rayOrigin, rayDirection, translateCamera),
+        "looking exactly down a translate axis has no unique drag-plane intersection");
     drag.Active = false;
     expect(!BeginGizmoDrag(drag, GizmoMode::Translate, GizmoAxis::None, {}, {},
         Quat::Identity(), rayOrigin, rayDirection, translateCamera),
@@ -134,6 +153,17 @@ int main() {
         Near(outputPosition, {2.0f, 3.0f, 4.0f}) &&
         Near(outputRotation, FromAxisAngle({0.0f, 0.0f, 1.0f}, Radians(90.0f))),
         "rotation applies signed world-axis angle and preserves object position");
+
+    GizmoDragState offAxisRotate{};
+    rayDirection = RayThrough(offAxisCamera, offAxisCenter + Vec3{0.0f, 0.0f, 2.0f}, rayOrigin);
+    expect(BeginGizmoDrag(offAxisRotate, GizmoMode::Rotate, GizmoAxis::Y,
+        offAxisCenter, offAxisCenter, Quat::Identity(),
+        rayOrigin, rayDirection, offAxisCamera), "off-axis Y rotation drag begins");
+    rayDirection = RayThrough(offAxisCamera, offAxisCenter + Vec3{2.0f, 0.0f, 0.0f}, rayOrigin);
+    expect(UpdateGizmoDrag(offAxisRotate, rayOrigin, rayDirection, outputPosition, outputRotation) &&
+        Near(outputPosition, offAxisCenter) &&
+        Near(outputRotation, FromAxisAngle({0.0f, 1.0f, 0.0f}, Radians(90.0f))),
+        "off-axis rotation uses the selected world axis rather than camera axes");
 
     GizmoDragState composed{};
     rayDirection = RayThrough(rotateCamera, {1.0f, 0.0f, 0.0f}, rayOrigin);
